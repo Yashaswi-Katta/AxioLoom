@@ -8,22 +8,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.ink.geometry.AffineTransform
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import com.axioloom.app.domain.clustering.InkWorkspaceState
 import com.axioloom.app.domain.dag.ReactiveGraphSnapshot
 import com.axioloom.app.domain.model.BlockDisplayMode
 import com.axioloom.app.domain.model.BlockStatus
 import com.axioloom.app.domain.model.MathIntent
 import com.axioloom.app.domain.model.touches
-import com.axioloom.app.domain.clustering.InkWorkspaceState
 import com.axioloom.app.ui.renderer.LatexCanvasRenderer
-import com.axioloom.app.ui.theme.UmbraColors
+import com.axioloom.app.ui.theme.UmbraTheme
 
 /**
- * Renders completed vector strokes, mathematical expressions, and engineering overlays
+ * Renders completed vector strokes, mathematical expressions, and registration overlays
  * in the Umbra technical canvas coordinate system with dot-matrix grid and corner L-brackets.
  */
 @Composable
@@ -35,14 +35,22 @@ fun DryInkCanvas(
     fastNumericOverrides: Map<java.util.UUID, com.axioloom.app.domain.dag.FastNumericResult> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
+    val colors = UmbraTheme.colors
+    val inkArgb = colors.inkPrimary.toArgb()
+    val resultArgb = colors.inkSecondary.toArgb()
+    val selectedArgb = colors.accentAmber.toArgb()
+    val dangerArgb = colors.accentDanger.toArgb()
+    val dangerBgArgb = colors.bgActiveDanger.copy(alpha = 0.94f).toArgb()
+    val readyBracketArgb = colors.gridCrosshair.toArgb()
+    val idleBracketArgb = colors.borderSubtle.toArgb()
+
     val strokeRenderer = remember { runCatching { CanvasStrokeRenderer.create() }.getOrNull() }
     val latexRenderer = remember { LatexCanvasRenderer() }
 
     Canvas(modifier = modifier.fillMaxSize()) {
-        // Umbra Recessed Graphite Canvas Background
-        drawRect(UmbraColors.BgRecessed)
+        drawRect(colors.bgRecessed)
 
-        // Architectural Micro-Dot Matrix Grid
+        // Architectural micro-dot matrix grid
         val gridStep = if (viewport.scale < 0.6f) 48f else 24f
         val startX = ((viewport.translation.x % gridStep) + gridStep) % gridStep
         val startY = ((viewport.translation.y % gridStep) + gridStep) % gridStep
@@ -50,7 +58,7 @@ fun DryInkCanvas(
         while (y < size.height) {
             var x = startX
             while (x < size.width) {
-                drawCircle(UmbraColors.GridDot, radius = 1.0f, center = Offset(x, y))
+                drawCircle(colors.gridDot, radius = 1.0f, center = Offset(x, y))
                 x += gridStep
             }
             y += gridStep
@@ -74,7 +82,6 @@ fun DryInkCanvas(
                         maxOf(bounds.right + rightMargin, (anchorPeek?.x ?: bounds.right) + rightMargin),
                         maxOf(bounds.bottom + 16f, (anchorPeek?.y ?: bounds.bottom) + 48f)
                     )
-                    // Viewport Frustum Culling
                     if (!visibleWorld.touches(expandedBounds)) return@forEach
 
                     if (block.displayMode == BlockDisplayMode.TYPESET && !block.recognizedLatex.isNullOrBlank()) {
@@ -84,13 +91,13 @@ fun DryInkCanvas(
                             left = bounds.left + 4f,
                             centerY = (bounds.top + bounds.bottom) / 2f,
                             targetHeight = (bounds.height * 0.85f).coerceIn(20f, 64f),
-                            color = android.graphics.Color.WHITE
+                            color = inkArgb
                         )
                     } else {
                         block.strokes.forEach { timedStroke ->
                             if (strokeRenderer != null && timedStroke.hasNativeStroke) {
                                 val ok = runCatching {
-                                    if (timedStroke.translationOffset != androidx.compose.ui.geometry.Offset.Zero) {
+                                    if (timedStroke.translationOffset != Offset.Zero) {
                                         val saveCount = canvas.save()
                                         canvas.translate(timedStroke.translationOffset.x, timedStroke.translationOffset.y)
                                         try {
@@ -103,10 +110,10 @@ fun DryInkCanvas(
                                     }
                                 }.isSuccess
                                 if (!ok) {
-                                    drawFallbackStroke(canvas, timedStroke)
+                                    drawFallbackStroke(canvas, timedStroke, inkArgb)
                                 }
                             } else {
-                                drawFallbackStroke(canvas, timedStroke)
+                                drawFallbackStroke(canvas, timedStroke, inkArgb)
                             }
                         }
                     }
@@ -115,20 +122,19 @@ fun DryInkCanvas(
                     val status = graphBlock?.status ?: block.status
                     val result = graphBlock?.result ?: block.result
 
-                    // Umbra Corner L-Brackets & Framing
+                    // Umbra Corner L-Bracket registration ticks
                     val bracketColor = when {
-                        block.id == selectedBlockId -> android.graphics.Color.rgb(245, 180, 89) // Amber Accent
-                        status is BlockStatus.Error -> android.graphics.Color.rgb(212, 81, 92)  // Crimson
-                        status is BlockStatus.Ready -> android.graphics.Color.rgb(82, 84, 88)   // Grid Crosshair
-                        else -> android.graphics.Color.rgb(43, 44, 48)                          // Subtle Hairline
+                        block.id == selectedBlockId -> selectedArgb
+                        status is BlockStatus.Error -> dangerArgb
+                        status is BlockStatus.Ready -> readyBracketArgb
+                        else -> idleBracketArgb
                     }
                     val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = bracketColor
                         style = Paint.Style.STROKE
-                        strokeWidth = (if (block.id == selectedBlockId) 1.8f else 1.2f) / viewport.scale
+                        strokeWidth = (if (block.id == selectedBlockId) 1.6f else 1.0f) / viewport.scale
                     }
 
-                    // Render technical L-bracket registration ticks
                     val arm = 8f / viewport.scale
                     val pad = 4f / viewport.scale
                     val l = bounds.left - pad
@@ -136,45 +142,47 @@ fun DryInkCanvas(
                     val r = bounds.right + pad
                     val b = bounds.bottom + pad
 
-                    // Top-left
                     canvas.drawLine(l, t + arm, l, t, bracketPaint)
                     canvas.drawLine(l, t, l + arm, t, bracketPaint)
-                    // Top-right
                     canvas.drawLine(r - arm, t, r, t, bracketPaint)
                     canvas.drawLine(r, t, r, t + arm, bracketPaint)
-                    // Bottom-left
                     canvas.drawLine(l, b - arm, l, b, bracketPaint)
                     canvas.drawLine(l, b, l + arm, b, bracketPaint)
-                    // Bottom-right
                     canvas.drawLine(r - arm, b, r, b, bracketPaint)
                     canvas.drawLine(r, b, r, b - arm, bracketPaint)
 
-                    // In-canvas clear status feedback when block has an error
+                    // Inline error badge (flat oxidized crimson wash + 1px hairline border)
                     if (status is BlockStatus.Error) {
                         val errorMsg = status.message
                         val shortMsg = if (errorMsg.length > 64) errorMsg.take(61) + "..." else errorMsg
                         val errTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = android.graphics.Color.rgb(245, 140, 150)
+                            color = dangerArgb
                             textSize = 10f / viewport.scale
                             typeface = android.graphics.Typeface.MONOSPACE
                         }
                         val errBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = android.graphics.Color.argb(220, 32, 16, 20)
+                            color = dangerBgArgb
                             style = Paint.Style.FILL
                         }
                         val errBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = android.graphics.Color.argb(180, 212, 81, 92)
+                            color = dangerArgb
                             style = Paint.Style.STROKE
                             strokeWidth = 1f / viewport.scale
                         }
                         val textW = errTextPaint.measureText(shortMsg)
                         val badgeLeft = bounds.right + 10f / viewport.scale
                         val badgeTop = bounds.top
-                        val badgeRect = RectF(badgeLeft, badgeTop, badgeLeft + textW + 12f / viewport.scale, badgeTop + 18f / viewport.scale)
+                        val badgeRect = RectF(
+                            badgeLeft,
+                            badgeTop,
+                            badgeLeft + textW + 14f / viewport.scale,
+                            badgeTop + 20f / viewport.scale
+                        )
                         val radius = 3f / viewport.scale
                         canvas.drawRoundRect(badgeRect, radius, radius, errBgPaint)
                         canvas.drawRoundRect(badgeRect, radius, radius, errBorderPaint)
-                        canvas.drawText(shortMsg, badgeLeft + 6f / viewport.scale, badgeTop + 13f / viewport.scale, errTextPaint)
+                        val baseline = badgeRect.centerY() - (errTextPaint.ascent() + errTextPaint.descent()) / 2f
+                        canvas.drawText(shortMsg, badgeLeft + 7f / viewport.scale, baseline, errTextPaint)
                     }
 
                     val fastOverride = fastNumericOverrides[block.id]
@@ -202,7 +210,7 @@ fun DryInkCanvas(
                             left = left,
                             centerY = centerY,
                             targetHeight = block.medianStrokeHeight.coerceAtLeast(24f),
-                            color = android.graphics.Color.rgb(245, 180, 89)
+                            color = resultArgb
                         )
                     }
                 }
@@ -213,12 +221,16 @@ fun DryInkCanvas(
     }
 }
 
-private fun drawFallbackStroke(canvas: android.graphics.Canvas, timedStroke: com.axioloom.app.domain.model.TimedStroke) {
+private fun drawFallbackStroke(
+    canvas: android.graphics.Canvas,
+    timedStroke: com.axioloom.app.domain.model.TimedStroke,
+    colorArgb: Int
+) {
     val pts = timedStroke.geometry.points
     if (pts.isEmpty()) return
     // TimedStroke.translate already translates geometry.points; do not add translationOffset again.
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
+        color = colorArgb
         style = Paint.Style.STROKE
         strokeWidth = 3.5f
         strokeCap = Paint.Cap.ROUND

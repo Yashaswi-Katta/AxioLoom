@@ -1,31 +1,60 @@
 package com.axioloom.app.ui.canvas
 
-import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.axioloom.app.domain.dag.FastNumericPropagator
 import com.axioloom.app.domain.evaluator.FastPlotEvaluator
 import com.axioloom.app.domain.model.MathIntent
-import kotlin.math.*
+import com.axioloom.app.ui.theme.CloseIcon
+import com.axioloom.app.ui.theme.MinusIcon
+import com.axioloom.app.ui.theme.PlusIcon
+import com.axioloom.app.ui.theme.ResetIcon
+import com.axioloom.app.ui.theme.UmbraChip
+import com.axioloom.app.ui.theme.UmbraHorizontalRule
+import com.axioloom.app.ui.theme.UmbraIconButton
+import com.axioloom.app.ui.theme.UmbraRadii
+import com.axioloom.app.ui.theme.UmbraRegistrationBrackets
+import com.axioloom.app.ui.theme.UmbraTextStyles
+import com.axioloom.app.ui.theme.UmbraTheme
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 enum class PlotCoordinateMode {
     CARTESIAN,
@@ -34,11 +63,8 @@ enum class PlotCoordinateMode {
 }
 
 /**
- * 60fps native Compose 2D multi-coordinate function plotter.
- * Supports:
- *   1. Cartesian mode (y = f(x)) with touch scrubbing and root markers.
- *   2. Polar mode (r(theta)) with concentric circular grid lines and 30-degree spokes.
- *   3. Parametric mode ((x(t), y(t))) with trajectory path tracing.
+ * 60fps Umbra 2D multi-coordinate function plotter.
+ * Supports Cartesian, Polar, and Parametric modes with live touch scrubbing.
  */
 @Composable
 fun FunctionPlotCard(
@@ -48,9 +74,10 @@ fun FunctionPlotCard(
     onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val colors = UmbraTheme.colors
     val paramName = functionDef.params.firstOrNull() ?: "x"
     val isPolarDefault = functionDef.funcName.equals("r", ignoreCase = true) ||
-            paramName in setOf("theta", "\\theta", "θ")
+        paramName in setOf("theta", "\\theta", "θ")
 
     var coordMode by remember(functionDef.funcName) {
         mutableStateOf(if (isPolarDefault) PlotCoordinateMode.POLAR else PlotCoordinateMode.CARTESIAN)
@@ -60,7 +87,6 @@ fun FunctionPlotCard(
     var xMax by remember(functionDef.funcName) { mutableDoubleStateOf(10.0) }
     var scrubParam by remember { mutableStateOf<Double?>(null) }
 
-    // Check for parametric pair: x(t) and y(t) with matching parameter name
     val parametricYDef = remember(functionDef, allFunctions, paramName) {
         if (functionDef.funcName.equals("x", ignoreCase = true)) {
             allFunctions.firstOrNull {
@@ -74,7 +100,6 @@ fun FunctionPlotCard(
         }
     }
 
-    // 1. Cartesian Points
     val functionMap = remember(allFunctions) { allFunctions.associateBy { it.funcName } }
     val cartesianPoints = remember(functionDef, boundValues, functionMap, xMin, xMax) {
         if (xMin.isFinite() && xMax.isFinite() && xMin < xMax) {
@@ -89,8 +114,6 @@ fun FunctionPlotCard(
             )
         } else emptyList()
     }
-
-    // 2. Polar Points: x = r*cos(theta), y = r*sin(theta)
     val polarPoints = remember(functionDef, boundValues, functionMap) {
         FastPlotEvaluator.samplePolar(
             expr = functionDef.body,
@@ -100,8 +123,6 @@ fun FunctionPlotCard(
             functions = functionMap
         )
     }
-
-    // 3. Parametric Points: (x(t), y(t))
     val parametricPoints = remember(functionDef, parametricYDef, boundValues, functionMap) {
         if (parametricYDef != null) {
             FastPlotEvaluator.sampleParametric(
@@ -115,7 +136,6 @@ fun FunctionPlotCard(
         } else emptyList()
     }
 
-    // Bounds for Cartesian (guard against extreme Double overflow)
     val validY = cartesianPoints.mapNotNull { if (it.second.isFinite() && abs(it.second) < 1e150) it.second else null }
     val rawYMin = if (validY.isNotEmpty()) validY.minOrNull() ?: -10.0 else -10.0
     val rawYMax = if (validY.isNotEmpty()) validY.maxOrNull() ?: 10.0 else 10.0
@@ -123,90 +143,140 @@ fun FunctionPlotCard(
     val yMin = rawYMin - yPadding
     val yMax = rawYMax + yPadding
 
-    Surface(
-        color = Color(0xFF191D22),
-        shape = RoundedCornerShape(10.dp),
-        tonalElevation = 6.dp,
-        modifier = modifier.fillMaxWidth()
+    val scrubValue = scrubParam?.let { sx ->
+        FastPlotEvaluator.evaluate(functionDef.body, mapOf(paramName to sx), boundValues, functionMap)
+    }
+
+    val outerShape = RoundedCornerShape(UmbraRadii.Md)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.bgSurface, outerShape)
+            .border(1.dp, colors.borderSubtle, outerShape)
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            // Header Row: Title, Coordinate Mode selector, Zoom/Reset, Hide
+        // Header band
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "PLOT  /  ${coordMode.name}",
+                    color = colors.textMuted,
+                    style = UmbraTextStyles.Taxonomy
+                )
+                Text(
+                    text = "${functionDef.funcName}($paramName)",
+                    color = colors.accentAmber,
+                    style = UmbraTextStyles.SymbolicPrefix.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (coordMode == PlotCoordinateMode.CARTESIAN) {
+                    UmbraIconButton(
+                        contentDescription = "Zoom in",
+                        visualSize = 26.dp,
+                        onClick = {
+                            val span = ((xMax - xMin) * 0.75).coerceIn(1e-6, 1e9)
+                            val mid = (xMin + xMax) / 2.0
+                            xMin = mid - span / 2.0
+                            xMax = mid + span / 2.0
+                        }
+                    ) { tint -> PlusIcon(size = 12.dp, tint = tint) }
+                    UmbraIconButton(
+                        contentDescription = "Zoom out",
+                        visualSize = 26.dp,
+                        onClick = {
+                            val span = ((xMax - xMin) * 1.33).coerceIn(1e-6, 1e9)
+                            val mid = (xMin + xMax) / 2.0
+                            xMin = mid - span / 2.0
+                            xMax = mid + span / 2.0
+                        }
+                    ) { tint -> MinusIcon(size = 12.dp, tint = tint) }
+                    UmbraIconButton(
+                        contentDescription = "Reset plot bounds",
+                        visualSize = 26.dp,
+                        onClick = { xMin = -10.0; xMax = 10.0; scrubParam = null }
+                    ) { tint -> ResetIcon(size = 12.dp, tint = tint) }
+                }
+                UmbraIconButton(
+                    contentDescription = "Close plot",
+                    visualSize = 26.dp,
+                    onClick = onDismiss
+                ) { tint -> CloseIcon(size = 12.dp, tint = tint) }
+            }
+        }
+        UmbraHorizontalRule()
+
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Coordinate mode chips + live scrub readout
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "${functionDef.funcName}($paramName)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFFB300)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    UmbraChip(
+                        label = "Cartesian",
+                        isSelected = coordMode == PlotCoordinateMode.CARTESIAN,
+                        onClick = { coordMode = PlotCoordinateMode.CARTESIAN }
                     )
-
-                    // Coordinate Mode Selector
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        FilterChip(
-                            selected = coordMode == PlotCoordinateMode.CARTESIAN,
-                            onClick = { coordMode = PlotCoordinateMode.CARTESIAN },
-                            label = { Text("Cartesian", style = MaterialTheme.typography.labelSmall) }
+                    UmbraChip(
+                        label = "Polar",
+                        isSelected = coordMode == PlotCoordinateMode.POLAR,
+                        onClick = { coordMode = PlotCoordinateMode.POLAR }
+                    )
+                    if (parametricYDef != null) {
+                        UmbraChip(
+                            label = "Parametric",
+                            isSelected = coordMode == PlotCoordinateMode.PARAMETRIC,
+                            onClick = { coordMode = PlotCoordinateMode.PARAMETRIC }
                         )
-                        FilterChip(
-                            selected = coordMode == PlotCoordinateMode.POLAR,
-                            onClick = { coordMode = PlotCoordinateMode.POLAR },
-                            label = { Text("Polar", style = MaterialTheme.typography.labelSmall) }
-                        )
-                        if (parametricYDef != null) {
-                            FilterChip(
-                                selected = coordMode == PlotCoordinateMode.PARAMETRIC,
-                                onClick = { coordMode = PlotCoordinateMode.PARAMETRIC },
-                                label = { Text("Parametric", style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (coordMode == PlotCoordinateMode.CARTESIAN) {
-                        TextButton(onClick = {
-                            val span = ((xMax - xMin) * 0.75).coerceIn(1e-6, 1e9)
-                            val mid = (xMin + xMax) / 2.0
-                            xMin = mid - span / 2.0
-                            xMax = mid + span / 2.0
-                        }) { Text("+", color = Color(0xFFF4F5F7)) }
-                        TextButton(onClick = {
-                            val span = ((xMax - xMin) * 1.33).coerceIn(1e-6, 1e9)
-                            val mid = (xMin + xMax) / 2.0
-                            xMin = mid - span / 2.0
-                            xMax = mid + span / 2.0
-                        }) { Text("-", color = Color(0xFFF4F5F7)) }
-                        TextButton(onClick = {
-                            xMin = -10.0; xMax = 10.0; scrubParam = null
-                        }) { Text("Reset", color = Color(0xFFADB5BD), style = MaterialTheme.typography.labelSmall) }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Text("\u2715", color = Color(0xFFDC143C), fontSize = 16.sp)
-                    }
+                if (coordMode == PlotCoordinateMode.CARTESIAN && scrubParam != null && scrubValue != null && scrubValue.isFinite()) {
+                    Text(
+                        text = "(${FastNumericPropagator.formatSignificant(scrubParam!!, 3)}, ${FastNumericPropagator.formatSignificant(scrubValue, 3)})",
+                        color = colors.accentAmber,
+                        style = UmbraTextStyles.Readout.copy(fontSize = 10.sp),
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
                 }
             }
 
-            // Canvas Plotting Area
+            // Recessed plot well with registration L-brackets
+            val wellShape = RoundedCornerShape(UmbraRadii.Xs)
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
-                    .background(Color(0xFF121417), RoundedCornerShape(6.dp))
+                    .height(210.dp)
+                    .background(colors.bgRecessed, wellShape)
+                    .border(1.dp, colors.borderHairline, wellShape)
                     .pointerInput(coordMode, xMin, xMax) {
-                        detectTapGestures(
-                            onTap = { offset ->
-                                if (coordMode == PlotCoordinateMode.CARTESIAN && size.width > 0) {
-                                    scrubParam = xMin + (offset.x / size.width.toFloat()) * (xMax - xMin)
-                                }
+                        detectTapGestures { offset ->
+                            if (coordMode == PlotCoordinateMode.CARTESIAN && size.width > 0) {
+                                scrubParam = xMin + (offset.x / size.width.toFloat()) * (xMax - xMin)
                             }
-                        )
+                        }
                     }
                     .pointerInput(coordMode, xMin, xMax) {
                         detectDragGestures(
@@ -220,7 +290,7 @@ fun FunctionPlotCard(
                         )
                     }
             ) {
-                Canvas(Modifier.matchParentSize()) {
+                Canvas(Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
                     if (w <= 0f || h <= 0f) return@Canvas
@@ -231,31 +301,23 @@ fun FunctionPlotCard(
                             fun worldX(x: Double): Float = ((x - xMin) / (xMax - xMin) * w).toFloat()
                             fun worldY(y: Double): Float = ((yMax - y) / (yMax - yMin) * h).toFloat()
 
-                            // Grid
-                            val xGridCount = 6
-                            for (i in 0..xGridCount) {
-                                val gx = xMin + i * (xMax - xMin) / xGridCount
-                                val sx = worldX(gx)
-                                drawLine(Color(0xFF252A31), Offset(sx, 0f), Offset(sx, h), 1f)
+                            for (i in 0..6) {
+                                val sx = worldX(xMin + i * (xMax - xMin) / 6.0)
+                                drawLine(colors.borderHairline, Offset(sx, 0f), Offset(sx, h), 1f)
                             }
-                            val yGridCount = 4
-                            for (i in 0..yGridCount) {
-                                val gy = yMin + i * (yMax - yMin) / yGridCount
-                                val sy = worldY(gy)
-                                drawLine(Color(0xFF252A31), Offset(0f, sy), Offset(w, sy), 1f)
+                            for (i in 0..4) {
+                                val sy = worldY(yMin + i * (yMax - yMin) / 4.0)
+                                drawLine(colors.borderHairline, Offset(0f, sy), Offset(w, sy), 1f)
                             }
-
-                            // Zero Axes
                             if (0.0 in xMin..xMax) {
                                 val zx = worldX(0.0)
-                                drawLine(Color(0xFF444C56), Offset(zx, 0f), Offset(zx, h), 1.5f)
+                                drawLine(colors.gridCrosshair, Offset(zx, 0f), Offset(zx, h), 1.25f)
                             }
                             if (0.0 in yMin..yMax) {
                                 val zy = worldY(0.0)
-                                drawLine(Color(0xFF444C56), Offset(0f, zy), Offset(w, zy), 1.5f)
+                                drawLine(colors.gridCrosshair, Offset(0f, zy), Offset(w, zy), 1.25f)
                             }
 
-                            // Curve
                             val path = Path()
                             var inSeg = false
                             for (pt in cartesianPoints) {
@@ -274,17 +336,16 @@ fun FunctionPlotCard(
                                     inSeg = false
                                 }
                             }
-                            drawPath(path, color = Color(0xFFFFB300), style = Stroke(width = 2.5f))
+                            drawPath(path, color = colors.accentAmber, style = Stroke(width = 2.dp.toPx()))
 
-                            // Touch Cursor
                             scrubParam?.let { sx ->
-                                val sy = FastPlotEvaluator.evaluate(functionDef.body, mapOf(paramName to sx), boundValues, functionMap)
-                                if (sy.isFinite()) {
+                                val sy = scrubValue
+                                if (sy != null && sy.isFinite()) {
                                     val px = worldX(sx)
                                     val py = worldY(sy).coerceIn(0f, h)
-                                    drawLine(Color(0xFF888888), Offset(px, 0f), Offset(px, h), 1f)
-                                    drawCircle(Color.White, radius = 5f, center = Offset(px, py))
-                                    drawCircle(Color(0xFFFFB300), radius = 5f, center = Offset(px, py), style = Stroke(1.5f))
+                                    drawLine(colors.textMuted, Offset(px, 0f), Offset(px, h), 1f)
+                                    drawCircle(colors.bgRecessed, radius = 5.dp.toPx(), center = Offset(px, py))
+                                    drawCircle(colors.accentAmber, radius = 4.dp.toPx(), center = Offset(px, py))
                                 }
                             }
                         }
@@ -293,54 +354,43 @@ fun FunctionPlotCard(
                             val centerX = w / 2f
                             val centerY = h / 2f
                             val maxRadius = min(centerX, centerY) * 0.85f
-
-                            // Find maximum magnitude for normalization (skip extreme values that overflow hypot)
                             val maxR = polarPoints.mapNotNull {
                                 if (it.first.isFinite() && it.second.isFinite() && abs(it.first) < 1e150 && abs(it.second) < 1e150) {
                                     hypot(it.first, it.second)
                                 } else null
                             }.maxOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtLeast(1e-4) ?: 1.0
-
                             val scale = (maxRadius / maxR).toFloat()
 
-                            // Concentric Circles
                             for (i in 1..4) {
-                                val r = maxRadius * (i / 4f)
-                                drawCircle(Color(0xFF252A31), radius = r, center = Offset(centerX, centerY), style = Stroke(1f))
+                                drawCircle(
+                                    colors.borderHairline,
+                                    radius = maxRadius * (i / 4f),
+                                    center = Offset(centerX, centerY),
+                                    style = Stroke(1f)
+                                )
                             }
-
-                            // 30-degree spokes
                             for (deg in 0 until 360 step 30) {
-                                val rad = deg * PI / 180f
-                                val ex = centerX + maxRadius * cos(rad).toFloat()
-                                val ey = centerY - maxRadius * sin(rad).toFloat()
-                                drawLine(Color(0xFF252A31), Offset(centerX, centerY), Offset(ex, ey), 1f)
+                                val rad = deg * PI / 180.0
+                                drawLine(
+                                    colors.borderHairline,
+                                    Offset(centerX, centerY),
+                                    Offset(centerX + maxRadius * cos(rad).toFloat(), centerY - maxRadius * sin(rad).toFloat()),
+                                    1f
+                                )
                             }
+                            drawLine(colors.gridCrosshair, Offset(centerX - maxRadius, centerY), Offset(centerX + maxRadius, centerY), 1.25f)
+                            drawLine(colors.gridCrosshair, Offset(centerX, centerY - maxRadius), Offset(centerX, centerY + maxRadius), 1.25f)
 
-                            // Axes
-                            drawLine(Color(0xFF444C56), Offset(centerX - maxRadius, centerY), Offset(centerX + maxRadius, centerY), 1.5f)
-                            drawLine(Color(0xFF444C56), Offset(centerX, centerY - maxRadius), Offset(centerX, centerY + maxRadius), 1.5f)
-
-                            // Polar Path
                             val path = Path()
                             var inSeg = false
                             for (pt in polarPoints) {
-                                val px = pt.first
-                                val py = pt.second
-                                if (px.isFinite() && py.isFinite()) {
-                                    val sx = centerX + (px * scale).toFloat()
-                                    val sy = centerY - (py * scale).toFloat()
-                                    if (!inSeg) {
-                                        path.moveTo(sx, sy)
-                                        inSeg = true
-                                    } else {
-                                        path.lineTo(sx, sy)
-                                    }
-                                } else {
-                                    inSeg = false
-                                }
+                                if (pt.first.isFinite() && pt.second.isFinite()) {
+                                    val sx = centerX + (pt.first * scale).toFloat()
+                                    val sy = centerY - (pt.second * scale).toFloat()
+                                    if (!inSeg) { path.moveTo(sx, sy); inSeg = true } else path.lineTo(sx, sy)
+                                } else inSeg = false
                             }
-                            drawPath(path, color = Color(0xFFFFB300), style = Stroke(width = 2.5f))
+                            drawPath(path, color = colors.accentAmber, style = Stroke(width = 2.dp.toPx()))
                         }
 
                         PlotCoordinateMode.PARAMETRIC -> {
@@ -351,47 +401,54 @@ fun FunctionPlotCard(
                                 val pXMax = validX.maxOrNull() ?: 5.0
                                 val pYMin = validYPar.minOrNull() ?: -5.0
                                 val pYMax = validYPar.maxOrNull() ?: 5.0
-
                                 val padX = max((pXMax - pXMin) * 0.1, 1.0)
                                 val padY = max((pYMax - pYMin) * 0.1, 1.0)
                                 val bXMin = pXMin - padX; val bXMax = pXMax + padX
                                 val bYMin = pYMin - padY; val bYMax = pYMax + padY
-
                                 fun mapX(x: Double) = ((x - bXMin) / (bXMax - bXMin) * w).toFloat()
                                 fun mapY(y: Double) = ((bYMax - y) / (bYMax - bYMin) * h).toFloat()
 
-                                // Axes
                                 if (0.0 in bXMin..bXMax) {
                                     val zx = mapX(0.0)
-                                    drawLine(Color(0xFF444C56), Offset(zx, 0f), Offset(zx, h), 1.5f)
+                                    drawLine(colors.gridCrosshair, Offset(zx, 0f), Offset(zx, h), 1.25f)
                                 }
                                 if (0.0 in bYMin..bYMax) {
                                     val zy = mapY(0.0)
-                                    drawLine(Color(0xFF444C56), Offset(0f, zy), Offset(w, zy), 1.5f)
+                                    drawLine(colors.gridCrosshair, Offset(0f, zy), Offset(w, zy), 1.25f)
                                 }
-
                                 val path = Path()
                                 var inSeg = false
                                 for (pt in parametricPoints) {
-                                    val px = pt.first
-                                    val py = pt.second
-                                    if (px.isFinite() && py.isFinite()) {
-                                        val sx = mapX(px)
-                                        val sy = mapY(py)
-                                        if (!inSeg) {
-                                            path.moveTo(sx, sy)
-                                            inSeg = true
-                                        } else {
-                                            path.lineTo(sx, sy)
-                                        }
-                                    } else {
-                                        inSeg = false
-                                    }
+                                    if (pt.first.isFinite() && pt.second.isFinite()) {
+                                        val sx = mapX(pt.first)
+                                        val sy = mapY(pt.second)
+                                        if (!inSeg) { path.moveTo(sx, sy); inSeg = true } else path.lineTo(sx, sy)
+                                    } else inSeg = false
                                 }
-                                drawPath(path, color = Color(0xFFFFD54F), style = Stroke(width = 2.5f))
+                                drawPath(path, color = colors.accentAmber, style = Stroke(width = 2.dp.toPx()))
                             }
                         }
                     }
+                }
+                UmbraRegistrationBrackets(color = colors.gridCrosshair)
+            }
+
+            // Tabular domain bounds footer
+            if (coordMode == PlotCoordinateMode.CARTESIAN) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "$paramName ∈ [${FastNumericPropagator.formatSignificant(xMin, 3)}, ${FastNumericPropagator.formatSignificant(xMax, 3)}]",
+                        color = colors.textMuted,
+                        style = UmbraTextStyles.Readout.copy(fontSize = 10.sp)
+                    )
+                    Text(
+                        text = "y ∈ [${FastNumericPropagator.formatSignificant(yMin, 3)}, ${FastNumericPropagator.formatSignificant(yMax, 3)}]",
+                        color = colors.textMuted,
+                        style = UmbraTextStyles.Readout.copy(fontSize = 10.sp)
+                    )
                 }
             }
         }

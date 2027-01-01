@@ -8,40 +8,54 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner as PlatformLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner as ComposeLifecycleOwner
 import com.axioloom.app.ui.AxioLoomViewModel
 import com.axioloom.app.ui.canvas.MathWorkspaceScreen
+import com.axioloom.app.ui.theme.AlertIcon
 import com.axioloom.app.ui.theme.AxioLoomTheme
+import com.axioloom.app.ui.theme.UmbraActionButton
+import com.axioloom.app.ui.theme.UmbraButtonVariant
+import com.axioloom.app.ui.theme.UmbraHorizontalRule
+import com.axioloom.app.ui.theme.UmbraRadii
+import com.axioloom.app.ui.theme.UmbraRegistrationBrackets
+import com.axioloom.app.ui.theme.UmbraTextStyles
+import com.axioloom.app.ui.theme.UmbraTheme
 import java.io.File
 
 /** Offline-first launcher for the AxioLoom workspace with fault-tolerant startup & diagnostics. */
@@ -56,6 +70,7 @@ class MainActivity : ComponentActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
+        val uiPrefs = getSharedPreferences("axioloom_ui", Context.MODE_PRIVATE)
         var startupError: String? = null
         val savedCrash = AxioLoomApp.getSavedCrash(this)
 
@@ -76,11 +91,27 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            var isDarkTheme by remember { mutableStateOf(uiPrefs.getBoolean("dark_theme", true)) }
+            val toggleTheme = {
+                val next = !isDarkTheme
+                isDarkTheme = next
+                uiPrefs.edit().putBoolean("dark_theme", next).apply()
+            }
+
             CompositionLocalProvider(
                 ComposeLifecycleOwner provides this,
                 PlatformLifecycleOwner provides this
             ) {
-                AxioLoomTheme {
+                AxioLoomTheme(darkTheme = isDarkTheme) {
+                    val colors = UmbraTheme.colors
+                    SideEffect {
+                        window.statusBarColor = colors.bgSurface.toArgb()
+                        window.navigationBarColor = colors.bgCanvas.toArgb()
+                        val controller = WindowCompat.getInsetsController(window, window.decorView)
+                        controller.isAppearanceLightStatusBars = !isDarkTheme
+                        controller.isAppearanceLightNavigationBars = !isDarkTheme
+                    }
+
                     val context = LocalContext.current
                     var diagnosticError by remember {
                         mutableStateOf(savedCrash ?: startupError)
@@ -117,7 +148,10 @@ class MainActivity : ComponentActivity() {
                             onResetData = resetAllData
                         )
                     } else if (activeVm != null) {
-                        MathWorkspaceScreen(viewModel = activeVm!!)
+                        MathWorkspaceScreen(
+                            viewModel = activeVm!!,
+                            onToggleTheme = toggleTheme
+                        )
                     } else {
                         DiagnosticsScreen(
                             errorText = startupError ?: "Could not initialize AxioLoom workspace.",
@@ -138,88 +172,108 @@ private fun DiagnosticsScreen(
     onResetData: () -> Unit
 ) {
     val context = LocalContext.current
+    val colors = UmbraTheme.colors
     var copied by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color(0xFF121417)
+        color = colors.bgCanvas
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 28.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                "AXIOLOOM STARTUP DIAGNOSTICS",
-                color = Color(0xFFDC143C),
-                style = MaterialTheme.typography.titleLarge
-            )
-            Text(
-                "A startup error or previous crash was caught. You can review the details below, copy the log, or reset data and continue.",
-                color = Color(0xFFF4F5F7),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Surface(
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Architectural header band
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 340.dp),
-                color = Color(0xFF191D22),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color(0xFF252A31))
+                    .background(colors.bgSurface)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(modifier = Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AlertIcon(size = 14.dp, tint = colors.accentDanger)
                     Text(
-                        text = errorText,
-                        color = Color(0xFFADB5BD),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall
+                        text = "SYSTEM  /  RECOVERY DIAGNOSTICS",
+                        color = colors.accentDanger,
+                        style = UmbraTextStyles.Taxonomy
                     )
                 }
+                Text(
+                    text = "Startup Fault Detected",
+                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.titleLarge
+                )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            UmbraHorizontalRule()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Button(
-                    onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        val clip = ClipData.newPlainText("AxioLoom Crash Log", errorText)
-                        clipboard?.setPrimaryClip(clip)
-                        copied = true
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF252A31),
-                        contentColor = Color(0xFFF4F5F7)
-                    ),
-                    shape = RoundedCornerShape(10.dp)
+                Text(
+                    text = "A startup error or previous crash was caught. Review the trace below, copy it for inspection, or reset local notebook data.",
+                    color = colors.textSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+
+                val wellShape = RoundedCornerShape(UmbraRadii.Md)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 360.dp)
+                        .background(colors.bgRecessed, wellShape)
+                        .border(1.dp, colors.borderSubtle, wellShape)
                 ) {
-                    Text(if (copied) "Copied!" else "Copy Log")
+                    UmbraRegistrationBrackets(color = colors.gridCrosshair)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = errorText,
+                            color = colors.textSecondary,
+                            style = UmbraTextStyles.Readout
+                        )
+                    }
                 }
-                Button(
-                    onClick = onResetData,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFDC143C),
-                        contentColor = Color(0xFFF4F5F7)
-                    ),
-                    shape = RoundedCornerShape(10.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Reset Data")
+                    UmbraActionButton(
+                        label = if (copied) "Copied" else "Copy Trace",
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clip = ClipData.newPlainText("AxioLoom Crash Log", errorText)
+                            clipboard?.setPrimaryClip(clip)
+                            copied = true
+                        },
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    )
+                    UmbraActionButton(
+                        label = "Reset Local Data",
+                        onClick = onResetData,
+                        variant = UmbraButtonVariant.DANGER,
+                        modifier = Modifier.weight(1f).height(44.dp)
+                    )
                 }
-            }
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFFFB300),
-                    contentColor = Color(0xFF121417)
-                ),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("Continue to Workspace")
+
+                Spacer(Modifier.height(4.dp))
+
+                UmbraActionButton(
+                    label = "Continue to Workspace",
+                    onClick = onDismiss,
+                    variant = UmbraButtonVariant.PRIMARY,
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                )
             }
         }
     }

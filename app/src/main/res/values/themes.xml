@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.AxioLoom" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#121417</item>
-        <item name="android:statusBarColor">#121417</item>
-        <item name="android:navigationBarColor">#121417</item>
+        <item name="android:windowBackground">#0E0F11</item>
+        <item name="android:statusBarColor">#101113</item>
+        <item name="android:navigationBarColor">#0E0F11</item>
     </style>
 </resources>

@@ -48,6 +48,9 @@ fun WetInkOverlay(
     onTimedStrokeFinished: ((TimedStroke) -> Unit)? = null,
     onLongPressWorld: (Offset) -> Unit,
     onDoubleTapWorld: (screen: Offset, world: Offset) -> Unit = { _, _ -> },
+    inkColorInt: Int = android.graphics.Color.rgb(234, 234, 234),
+    hoverColorInt: Int = android.graphics.Color.rgb(245, 180, 89),
+    eraserColorInt: Int = android.graphics.Color.rgb(224, 100, 110),
     modifier: Modifier = Modifier
 ) {
     val scale = viewport.scale
@@ -69,7 +72,10 @@ fun WetInkOverlay(
                 onStrokeFinished = onStrokeFinished,
                 onTimedStrokeFinished = onTimedStrokeFinished,
                 onLongPressWorld = onLongPressWorld,
-                onDoubleTapWorld = onDoubleTapWorld
+                onDoubleTapWorld = onDoubleTapWorld,
+                inkColorInt = inkColorInt,
+                hoverColorInt = hoverColorInt,
+                eraserColorInt = eraserColorInt
             )
         },
         update = { view ->
@@ -85,6 +91,7 @@ fun WetInkOverlay(
             view.onTimedStrokeFinished = onTimedStrokeFinished
             view.onLongPressWorld = onLongPressWorld
             view.onDoubleTapWorld = onDoubleTapWorld
+            view.updateColors(inkColorInt, hoverColorInt, eraserColorInt)
             view.updateViewport(viewport, scale, translation)
         }
     )
@@ -104,7 +111,10 @@ private class InkInputLayout(
     var onStrokeFinished: (Stroke) -> Unit,
     var onTimedStrokeFinished: ((TimedStroke) -> Unit)?,
     var onLongPressWorld: (Offset) -> Unit,
-    var onDoubleTapWorld: (screen: Offset, world: Offset) -> Unit
+    var onDoubleTapWorld: (screen: Offset, world: Offset) -> Unit,
+    private var inkColorInt: Int = Color.rgb(234, 234, 234),
+    private var hoverColorInt: Int = Color.rgb(245, 180, 89),
+    private var eraserColorInt: Int = Color.rgb(224, 100, 110)
 ) : FrameLayout(context) {
     private val inkView: InProgressStrokesView? = runCatching { InProgressStrokesView(context) }.getOrNull()
     private val predictor = runCatching { MotionEventPredictor.newInstance(this) }.getOrNull()
@@ -117,14 +127,25 @@ private class InkInputLayout(
     private var lastDragWorld: Offset = Offset.Zero
     private var lastPanScreen: Offset? = null
 
-    private val brush: Brush? = runCatching {
+    private var brush: Brush? = buildBrush(inkColorInt)
+
+    private fun buildBrush(colorArgb: Int): Brush? = runCatching {
         Brush.createWithColorIntArgb(
             family = StockBrushes.markerLatest,
-            colorIntArgb = Color.WHITE,
+            colorIntArgb = colorArgb,
             size = 3.5f,
             epsilon = 0.1f
         )
     }.getOrNull()
+
+    fun updateColors(ink: Int, hover: Int, eraser: Int) {
+        if (inkColorInt != ink) {
+            inkColorInt = ink
+            brush = buildBrush(ink)
+        }
+        hoverColorInt = hover
+        eraserColorInt = eraser
+    }
 
     @Volatile private var nativeInkAttached = false
     private val isNativeInkAvailable: Boolean get() = nativeInkAttached && inkView != null && brush != null
@@ -252,7 +273,7 @@ private class InkInputLayout(
             try {
                 canvas.concat(viewport.worldToScreenMatrix())
                 val paint = android.graphics.Paint().apply {
-                    color = android.graphics.Color.WHITE
+                    color = inkColorInt
                     style = android.graphics.Paint.Style.STROKE
                     strokeWidth = 3.5f
                     strokeCap = android.graphics.Paint.Cap.ROUND
@@ -267,27 +288,27 @@ private class InkInputLayout(
 
         hoverScreenPos?.let { pos ->
             val paint = android.graphics.Paint().apply {
-                color = android.graphics.Color.parseColor("#FFB300")
+                color = hoverColorInt
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 2.5f
+                strokeWidth = 1.6f
                 isAntiAlias = true
-                alpha = 180
+                alpha = 200
             }
-            canvas.drawCircle(pos.x, pos.y, 14f, paint)
+            canvas.drawCircle(pos.x, pos.y, 12f, paint)
             paint.style = android.graphics.Paint.Style.FILL
-            canvas.drawCircle(pos.x, pos.y, 2.5f, paint)
+            canvas.drawCircle(pos.x, pos.y, 2f, paint)
         }
 
         eraserScreenPos?.let { pos ->
             val paint = android.graphics.Paint().apply {
-                color = android.graphics.Color.parseColor("#D4515C") // Crimson
+                color = eraserColorInt
                 style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 2.0f
+                strokeWidth = 1.5f
                 isAntiAlias = true
             }
             canvas.drawCircle(pos.x, pos.y, 22f, paint)
             paint.style = android.graphics.Paint.Style.FILL
-            paint.alpha = 35
+            paint.alpha = 28
             canvas.drawCircle(pos.x, pos.y, 22f, paint)
         }
     }

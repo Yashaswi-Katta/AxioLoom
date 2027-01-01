@@ -1,22 +1,38 @@
 package com.axioloom.app.ui.canvas
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.*
+import com.axioloom.app.ui.theme.UmbraMotion
+import com.axioloom.app.ui.theme.UmbraTheme
+import com.axioloom.app.ui.theme.rememberReducedMotion
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 data class RadialMenuItem(
     val label: String,
@@ -41,77 +57,115 @@ fun RadialSymbolMenu(
     onSelectTemplate: (String, Offset) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sizePx = 240.dp
+    val colors = UmbraTheme.colors
+    val reducedMotion = rememberReducedMotion()
+    var revealed by remember { mutableStateOf(false) }
     var hoveredIndex by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(Unit) { revealed = true }
+
+    val scale by animateFloatAsState(
+        targetValue = if (revealed || reducedMotion) 1f else 0.92f,
+        animationSpec = UmbraMotion.pressSpring(reducedMotion),
+        label = "radialScale"
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = UmbraMotion.enterSpec(reducedMotion),
+        label = "radialAlpha"
+    )
 
     val currentOnSelect by rememberUpdatedState(onSelectTemplate)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
+    fun hitSector(pos: Offset, width: Int, height: Int, rInner: Float, rOuter: Float): Int? {
+        val cx = if (width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, width - rOuter) else screenCenter.x
+        val cy = if (height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, height - rOuter) else screenCenter.y
+        val dx = pos.x - cx
+        val dy = pos.y - cy
+        val dist = hypot(dx, dy)
+        if (dist < rInner || dist > rOuter + 6f) return null
+        val angleDeg = (atan2(dy, dx) * 180.0 / PI + 360.0) % 360.0
+        val sliceDeg = 360.0 / RADIAL_MENU_ITEMS.size
+        return ((angleDeg + sliceDeg / 2.0) % 360.0 / sliceDeg).toInt()
+            .coerceIn(0, RADIAL_MENU_ITEMS.size - 1)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer { this.alpha = alpha }
             .pointerInput(screenCenter, worldCenter) {
-                detectTapGestures { tapPos ->
-                    val rInner = 36.dp.toPx()
-                    val rOuter = 115.dp.toPx()
-                    val cx = if (size.width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, size.width - rOuter) else screenCenter.x
-                    val cy = if (size.height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, size.height - rOuter) else screenCenter.y
-                    val dx = tapPos.x - cx
-                    val dy = tapPos.y - cy
-                    val dist = hypot(dx, dy)
-
-                    if (dist < rInner) {
-                        currentOnDismiss()
-                    } else if (dist <= rOuter + 5.dp.toPx()) {
-                        val angleDeg = (atan2(dy, dx) * 180.0 / PI + 360.0) % 360.0
-                        val sliceDeg = 360.0 / RADIAL_MENU_ITEMS.size
-                        val idx = ((angleDeg + sliceDeg / 2.0) % 360.0 / sliceDeg).toInt()
-                            .coerceIn(0, RADIAL_MENU_ITEMS.size - 1)
-                        currentOnSelect(RADIAL_MENU_ITEMS[idx].templateLatex, worldCenter)
+                awaitEachGesture {
+                    val rInner = 34.dp.toPx()
+                    val rOuter = 112.dp.toPx()
+                    val down = awaitFirstDown()
+                    down.consume()
+                    var lastPos = down.position
+                    hoveredIndex = hitSector(lastPos, size.width, size.height, rInner, rOuter)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        lastPos = change.position
+                        hoveredIndex = hitSector(lastPos, size.width, size.height, rInner, rOuter)
+                        change.consume()
+                        if (!change.pressed) break
+                    }
+                    val chosen = hitSector(lastPos, size.width, size.height, rInner, rOuter)
+                    hoveredIndex = null
+                    if (chosen != null) {
+                        currentOnSelect(RADIAL_MENU_ITEMS[chosen].templateLatex, worldCenter)
                     } else {
                         currentOnDismiss()
                     }
                 }
             }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val rInner = 36.dp.toPx()
-            val rOuter = 115.dp.toPx()
+        val textPrimaryArgb = colors.textPrimary.toArgb()
+        val textAmberArgb = colors.accentAmber.toArgb()
+        val textDangerArgb = colors.accentDanger.toArgb()
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+        ) {
+            val rInner = 34.dp.toPx()
+            val rOuter = 112.dp.toPx()
             val cx = if (size.width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, size.width - rOuter) else screenCenter.x
             val cy = if (size.height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, size.height - rOuter) else screenCenter.y
             val numSlices = RADIAL_MENU_ITEMS.size
             val sliceDeg = 360.0 / numSlices
 
+            // Subtle matte scrim ring behind sectors
+            drawCircle(
+                color = colors.bgRecessed.copy(alpha = 0.72f),
+                radius = rOuter + 6.dp.toPx(),
+                center = Offset(cx, cy)
+            )
+
             for (i in 0 until numSlices) {
                 val startAngle = (i * sliceDeg - sliceDeg / 2.0).toFloat()
                 val sweepAngle = (sliceDeg - 1.5).toFloat()
-
-                val isHovered = (hoveredIndex == i)
-                val fillColor = if (isHovered) Color(0xFF2A313C) else Color(0xFF1E222A)
-                val strokeColor = if (isHovered) Color(0xFFFFB300) else Color(0xFF2E3846)
+                val isHovered = hoveredIndex == i
+                val fillColor = if (isHovered) colors.bgActiveAmber else colors.bgElevated
+                val strokeColor = if (isHovered) colors.accentAmber else colors.borderSubtle
 
                 val path = Path().apply {
                     val startRad = startAngle * PI / 180.0
                     val endRad = (startAngle + sweepAngle) * PI / 180.0
-
-                    moveTo(
-                        (cx + rInner * cos(startRad)).toFloat(),
-                        (cy + rInner * sin(startRad)).toFloat()
-                    )
-                    lineTo(
-                        (cx + rOuter * cos(startRad)).toFloat(),
-                        (cy + rOuter * sin(startRad)).toFloat()
-                    )
+                    moveTo((cx + rInner * cos(startRad)).toFloat(), (cy + rInner * sin(startRad)).toFloat())
+                    lineTo((cx + rOuter * cos(startRad)).toFloat(), (cy + rOuter * sin(startRad)).toFloat())
                     arcTo(
                         rect = Rect(cx - rOuter, cy - rOuter, cx + rOuter, cy + rOuter),
                         startAngleDegrees = startAngle,
                         sweepAngleDegrees = sweepAngle,
                         forceMoveTo = false
                     )
-                    lineTo(
-                        (cx + rInner * cos(endRad)).toFloat(),
-                        (cy + rInner * sin(endRad)).toFloat()
-                    )
+                    lineTo((cx + rInner * cos(endRad)).toFloat(), (cy + rInner * sin(endRad)).toFloat())
                     arcTo(
                         rect = Rect(cx - rInner, cy - rInner, cx + rInner, cy + rInner),
                         startAngleDegrees = startAngle + sweepAngle,
@@ -122,9 +176,8 @@ fun RadialSymbolMenu(
                 }
 
                 drawPath(path = path, color = fillColor)
-                drawPath(path = path, color = strokeColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.2f))
+                drawPath(path = path, color = strokeColor, style = Stroke(width = 1.dp.toPx()))
 
-                // Draw Text Label at sector centroid
                 val midAngleRad = (i * sliceDeg) * PI / 180.0
                 val labelR = (rInner + rOuter) / 2f
                 val tx = (cx + labelR * cos(midAngleRad)).toFloat()
@@ -132,35 +185,35 @@ fun RadialSymbolMenu(
 
                 drawIntoCanvas { canvas ->
                     val paint = android.graphics.Paint().apply {
-                        color = if (isHovered) android.graphics.Color.parseColor("#FFD54F") else android.graphics.Color.parseColor("#F4F5F7")
+                        color = if (isHovered) textAmberArgb else textPrimaryArgb
                         textSize = 13.sp.toPx()
                         isAntiAlias = true
                         textAlign = android.graphics.Paint.Align.CENTER
                         typeface = android.graphics.Typeface.MONOSPACE
                     }
                     val textOffsetY = -(paint.ascent() + paint.descent()) / 2f
-                    canvas.nativeCanvas.drawText(
-                        RADIAL_MENU_ITEMS[i].label,
-                        tx,
-                        ty + textOffsetY,
-                        paint
-                    )
+                    canvas.nativeCanvas.drawText(RADIAL_MENU_ITEMS[i].label, tx, ty + textOffsetY, paint)
                 }
             }
 
-            // Draw center close circle
-            drawCircle(color = Color(0xFF16191D), radius = rInner, center = Offset(cx, cy))
-            drawCircle(color = Color(0xFFDC143C), radius = rInner, center = Offset(cx, cy), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f))
+            // Center close disc
+            drawCircle(color = colors.bgSurface, radius = rInner, center = Offset(cx, cy))
+            drawCircle(
+                color = colors.borderDanger,
+                radius = rInner,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.dp.toPx())
+            )
             drawIntoCanvas { canvas ->
                 val paint = android.graphics.Paint().apply {
-                    color = android.graphics.Color.parseColor("#DC143C")
-                    textSize = 15.sp.toPx()
+                    color = textDangerArgb
+                    textSize = 13.sp.toPx()
                     isAntiAlias = true
                     textAlign = android.graphics.Paint.Align.CENTER
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    typeface = android.graphics.Typeface.MONOSPACE
                 }
                 val textOffsetY = -(paint.ascent() + paint.descent()) / 2f
-                canvas.nativeCanvas.drawText("✕", cx, cy + textOffsetY, paint)
+                canvas.nativeCanvas.drawText("ESC", cx, cy + textOffsetY, paint)
             }
         }
     }

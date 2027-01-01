@@ -613,6 +613,319 @@ fun RootLocusIcon(
         drawLine(tint, Offset(px - d, py + d), Offset(px + d, py - d), s)
 
         // Root locus branch extending leftward
-        drawLine(UmbraColors.AccentAmber, Offset(px, py), Offset(w * 0.16f, py), s * 1.2f, StrokeCap.Round)
+        drawLine(tint, Offset(px, py), Offset(w * 0.16f, py), s * 1.2f, StrokeCap.Round)
+    }
+}
+
+// -------------------------------------------------------------------------
+// Utility & Navigation Geometric Stroke Icons (1.35dp uniform stroke)
+// -------------------------------------------------------------------------
+
+@Composable
+fun DrawIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.20f, h * 0.80f)
+            lineTo(w * 0.26f, h * 0.60f)
+            lineTo(w * 0.72f, h * 0.14f)
+            lineTo(w * 0.86f, h * 0.28f)
+            lineTo(w * 0.40f, h * 0.74f)
+            close()
+        }
+        drawPath(path, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+        drawLine(tint, Offset(w * 0.62f, h * 0.24f), Offset(w * 0.76f, h * 0.38f), s)
+    }
+}
+
+@Composable
+fun SelectIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.26f, h * 0.14f)
+            lineTo(w * 0.26f, h * 0.82f)
+            lineTo(w * 0.45f, h * 0.64f)
+            lineTo(w * 0.60f, h * 0.88f)
+            lineTo(w * 0.71f, h * 0.82f)
+            lineTo(w * 0.56f, h * 0.58f)
+            lineTo(w * 0.80f, h * 0.58f)
+            close()
+        }
+        drawPath(path, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+    }
+}
+
+@Composable
+fun UndoIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        val chevron = Path().apply {
+            moveTo(w * 0.42f, h * 0.22f)
+            lineTo(w * 0.16f, h * 0.46f)
+            lineTo(w * 0.42f, h * 0.70f)
+        }
+        drawPath(chevron, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+        val arc = Path().apply {
+            moveTo(w * 0.18f, h * 0.46f)
+            lineTo(w * 0.64f, h * 0.46f)
+            cubicTo(w * 0.86f, h * 0.46f, w * 0.86f, h * 0.82f, w * 0.60f, h * 0.82f)
+            lineTo(w * 0.42f, h * 0.82f)
+        }
+        drawPath(arc, tint, style = Stroke(width = s, cap = StrokeCap.Square))
+    }
+}
+
+@Composable
+fun RedoIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        val chevron = Path().apply {
+            moveTo(w * 0.58f, h * 0.22f)
+            lineTo(w * 0.84f, h * 0.46f)
+            lineTo(w * 0.58f, h * 0.70f)
+        }
+        drawPath(chevron, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+        val arc = Path().apply {
+            moveTo(w * 0.82f, h * 0.46f)
+            lineTo(w * 0.36f, h * 0.46f)
+            cubicTo(w * 0.14f, h * 0.46f, w * 0.14f, h * 0.82f, w * 0.40f, h * 0.82f)
+            lineTo(w * 0.58f, h * 0.82f)
+        }
+        drawPath(arc, tint, style = Stroke(width = s, cap = StrokeCap.Square))
+    }
+}
+
+@Composable
+fun MoreVertIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val r = 1.15f * density
+        val cx = this.size.width / 2f
+        val h = this.size.height
+        drawCircle(tint, r, Offset(cx, h * 0.20f))
+        drawCircle(tint, r, Offset(cx, h * 0.50f))
+        drawCircle(tint, r, Offset(cx, h * 0.80f))
+    }
+}
+
+@Composable
+fun ChevronDownIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 12.dp,
+    tint: Color = UmbraTheme.colors.textMuted
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.3f * density
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.20f, h * 0.36f)
+            lineTo(w * 0.50f, h * 0.68f)
+            lineTo(w * 0.80f, h * 0.36f)
+        }
+        drawPath(path, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+    }
+}
+
+@Composable
+fun PlusIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        drawLine(tint, Offset(w * 0.50f, h * 0.20f), Offset(w * 0.50f, h * 0.80f), s, StrokeCap.Square)
+        drawLine(tint, Offset(w * 0.20f, h * 0.50f), Offset(w * 0.80f, h * 0.50f), s, StrokeCap.Square)
+    }
+}
+
+@Composable
+fun MinusIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        drawLine(tint, Offset(w * 0.20f, h * 0.50f), Offset(w * 0.80f, h * 0.50f), s, StrokeCap.Square)
+    }
+}
+
+@Composable
+fun CloseIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        drawLine(tint, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), s, StrokeCap.Square)
+        drawLine(tint, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), s, StrokeCap.Square)
+    }
+}
+
+@Composable
+fun ResetIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.textSecondary
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.3f * density
+        val w = this.size.width
+        val h = this.size.height
+        drawArc(
+            color = tint,
+            startAngle = -35f,
+            sweepAngle = 290f,
+            useCenter = false,
+            topLeft = Offset(w * 0.16f, h * 0.16f),
+            size = androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.68f),
+            style = Stroke(width = s, cap = StrokeCap.Square)
+        )
+        val arrow = Path().apply {
+            moveTo(w * 0.68f, h * 0.12f)
+            lineTo(w * 0.82f, h * 0.30f)
+            lineTo(w * 0.60f, h * 0.34f)
+        }
+        drawPath(arrow, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+    }
+}
+
+@Composable
+fun PlayIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.accentAmber
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.35f * density
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.28f, h * 0.18f)
+            lineTo(w * 0.80f, h * 0.50f)
+            lineTo(w * 0.28f, h * 0.82f)
+            close()
+        }
+        drawPath(path, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+    }
+}
+
+@Composable
+fun PauseIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.accentAmber
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.5f * density
+        val w = this.size.width
+        val h = this.size.height
+        drawLine(tint, Offset(w * 0.34f, h * 0.20f), Offset(w * 0.34f, h * 0.80f), s, StrokeCap.Square)
+        drawLine(tint, Offset(w * 0.66f, h * 0.20f), Offset(w * 0.66f, h * 0.80f), s, StrokeCap.Square)
+    }
+}
+
+@Composable
+fun AlertIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+    tint: Color = UmbraTheme.colors.accentDanger
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.3f * density
+        val w = this.size.width
+        val h = this.size.height
+        val tri = Path().apply {
+            moveTo(w * 0.50f, h * 0.14f)
+            lineTo(w * 0.88f, h * 0.84f)
+            lineTo(w * 0.12f, h * 0.84f)
+            close()
+        }
+        drawPath(tri, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
+        drawLine(tint, Offset(w * 0.50f, h * 0.40f), Offset(w * 0.50f, h * 0.62f), s, StrokeCap.Square)
+        drawCircle(tint, radius = s * 0.55f, center = Offset(w * 0.50f, h * 0.73f))
+    }
+}
+
+@Composable
+fun EmptyCanvasIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+    tint: Color = UmbraTheme.colors.gridCrosshair
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.15f * density
+        val w = this.size.width
+        val h = this.size.height
+        val arm = w * 0.22f
+        val pad = w * 0.10f
+        // Corner registration brackets
+        drawLine(tint, Offset(pad, pad + arm), Offset(pad, pad), s, StrokeCap.Square)
+        drawLine(tint, Offset(pad, pad), Offset(pad + arm, pad), s, StrokeCap.Square)
+        drawLine(tint, Offset(w - pad - arm, pad), Offset(w - pad, pad), s, StrokeCap.Square)
+        drawLine(tint, Offset(w - pad, pad), Offset(w - pad, pad + arm), s, StrokeCap.Square)
+        drawLine(tint, Offset(pad, h - pad - arm), Offset(pad, h - pad), s, StrokeCap.Square)
+        drawLine(tint, Offset(pad, h - pad), Offset(pad + arm, h - pad), s, StrokeCap.Square)
+        drawLine(tint, Offset(w - pad - arm, h - pad), Offset(w - pad, h - pad), s, StrokeCap.Square)
+        drawLine(tint, Offset(w - pad, h - pad), Offset(w - pad, h - pad - arm), s, StrokeCap.Square)
+        // Center precision crosshair
+        drawLine(tint, Offset(w * 0.50f, h * 0.34f), Offset(w * 0.50f, h * 0.66f), s, StrokeCap.Square)
+        drawLine(tint, Offset(w * 0.34f, h * 0.50f), Offset(w * 0.66f, h * 0.50f), s, StrokeCap.Square)
+    }
+}
+
+@Composable
+fun ChevronUpIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 12.dp,
+    tint: Color = UmbraTheme.colors.accentAmber
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val s = 1.3f * density
+        val w = this.size.width
+        val h = this.size.height
+        val path = Path().apply {
+            moveTo(w * 0.20f, h * 0.64f)
+            lineTo(w * 0.50f, h * 0.32f)
+            lineTo(w * 0.80f, h * 0.64f)
+        }
+        drawPath(path, tint, style = Stroke(width = s, cap = StrokeCap.Square, join = StrokeJoin.Miter))
     }
 }
