@@ -670,11 +670,13 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 }
 
                 // Condition 2: Vertical Stacking (like '=' sign or division bar)
+                // For thin horizontal strokes, height can be ~2-4px, so scale tolerance with width too.
                 val overlapX = min(sBounds.right, cRight) - max(sBounds.left, cLeft)
                 val minW = min(sBounds.width, cWidth)
+                val stackRefHeight = max(max(cHeight, sBounds.height), minW * 0.65f)
                 val isStacked = (minW > 4f && overlapX / minW >= 0.35f) &&
                         (abs(sBounds.center.x - cBounds.center.x) <= max(sBounds.width, cWidth) * 0.65f) &&
-                        (verticalDistance(sBounds, cBounds) <= max(cHeight, sBounds.height) * 1.5f)
+                        (verticalDistance(sBounds, cBounds) <= stackRefHeight * 1.5f)
 
                 // Condition 3: Enclosed or tightly overlapping bounding box (e.g. crossbars or diacritics)
                 val isOverlapping = minW > 4f && overlapX / minW >= 0.50f &&
