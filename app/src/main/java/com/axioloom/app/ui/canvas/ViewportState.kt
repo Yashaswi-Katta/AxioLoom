@@ -17,9 +17,9 @@ class ViewportState(
     initialScale: Float = 1f,
     initialTranslation: Offset = Offset.Zero
 ) {
-    var scale by mutableFloatStateOf(initialScale.coerceIn(MIN_SCALE, MAX_SCALE))
+    var scale by mutableFloatStateOf(if (initialScale.isFinite()) initialScale.coerceIn(MIN_SCALE, MAX_SCALE) else 1f)
         private set
-    var translation by mutableStateOf(initialTranslation)
+    var translation by mutableStateOf(if (initialTranslation.x.isFinite() && initialTranslation.y.isFinite()) initialTranslation else Offset.Zero)
         private set
 
     fun worldToScreen(point: Offset): Offset = Offset(
@@ -33,12 +33,16 @@ class ViewportState(
     )
 
     fun panBy(delta: Offset) {
+        if (!delta.x.isFinite() || !delta.y.isFinite()) return
         translation += delta
     }
 
     /** Zooms around the previous centroid while moving that anchor to the current centroid. */
     fun applyGesture(previousCentroid: Offset, currentCentroid: Offset, zoomFactor: Float) {
         if (!zoomFactor.isFinite() || zoomFactor <= 0f) return
+        if (!previousCentroid.x.isFinite() || !previousCentroid.y.isFinite() ||
+            !currentCentroid.x.isFinite() || !currentCentroid.y.isFinite()
+        ) return
         val worldAnchor = screenToWorld(previousCentroid)
         scale = (scale * zoomFactor).coerceIn(MIN_SCALE, MAX_SCALE)
         translation = Offset(

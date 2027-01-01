@@ -31,28 +31,30 @@ object ImageMathPreprocessor {
             bitmap
         }
 
-        val w = workingBitmap.width
-        val h = workingBitmap.height
+        try {
+            val w = workingBitmap.width
+            val h = workingBitmap.height
 
-        val pixels = IntArray(w * h)
-        workingBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val pixels = IntArray(w * h)
+            workingBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val luminance = IntArray(w * h)
-        for (i in 0 until w * h) {
-            val p = pixels[i]
-            val red = (p shr 16) and 0xFF
-            val green = (p shr 8) and 0xFF
-            val blue = p and 0xFF
-            luminance[i] = (0.299 * red + 0.587 * green + 0.114 * blue).roundToInt().coerceIn(0, 255)
+            val luminance = IntArray(w * h)
+            for (i in 0 until w * h) {
+                val p = pixels[i]
+                // Composite onto opaque white so transparent PNG backgrounds don't collapse to black
+                val a = ((p ushr 24) and 0xFF) / 255.0
+                val red = ((p shr 16) and 0xFF) * a + 255.0 * (1.0 - a)
+                val green = ((p shr 8) and 0xFF) * a + 255.0 * (1.0 - a)
+                val blue = (p and 0xFF) * a + 255.0 * (1.0 - a)
+                luminance[i] = (0.299 * red + 0.587 * green + 0.114 * blue).roundToInt().coerceIn(0, 255)
+            }
+
+            return preprocessLuminanceGrid(w, h, luminance)
+        } finally {
+            if (workingBitmap !== bitmap) {
+                workingBitmap.recycle()
+            }
         }
-
-        val result = preprocessLuminanceGrid(w, h, luminance)
-
-        if (workingBitmap !== bitmap) {
-            workingBitmap.recycle()
-        }
-
-        return result
     }
 
     /**
@@ -63,6 +65,7 @@ object ImageMathPreprocessor {
         h: Int,
         luminance: IntArray
     ): RasterizedTensor {
+        require(w > 0 && h > 0 && luminance.size == Math.multiplyExact(w, h)) { "Invalid luminance grid dimensions" }
         // 2. Sauvola binarization
         val binary = binarizeLuminance(luminance, w, h)
 
@@ -119,18 +122,20 @@ object ImageMathPreprocessor {
         val offY = RasterDimensions.PADDING_PX + (dims.contentHeight - cropH * scale) / 2f
 
         for (ty in 0 until tensorH) {
-            val srcYf = (ty - offY) / scale
-            if (srcYf < 0f || srcYf > (cropH - 1).toFloat()) continue
-            val y0 = srcYf.toInt().coerceIn(0, cropH - 1)
+            val srcYf = (ty + 0.5f - offY) / scale - 0.5f
+            if (srcYf < -0.5f || srcYf > cropH - 0.5f) continue
+            val clampedY = srcYf.coerceIn(0f, (cropH - 1).toFloat())
+            val y0 = clampedY.toInt().coerceIn(0, cropH - 1)
             val y1 = (y0 + 1).coerceIn(0, cropH - 1)
-            val wy = srcYf - y0
+            val wy = clampedY - y0
 
             for (tx in 0 until tensorW) {
-                val srcXf = (tx - offX) / scale
-                if (srcXf < 0f || srcXf > (cropW - 1).toFloat()) continue
-                val x0 = srcXf.toInt().coerceIn(0, cropW - 1)
+                val srcXf = (tx + 0.5f - offX) / scale - 0.5f
+                if (srcXf < -0.5f || srcXf > cropW - 0.5f) continue
+                val clampedX = srcXf.coerceIn(0f, (cropW - 1).toFloat())
+                val x0 = clampedX.toInt().coerceIn(0, cropW - 1)
                 val x1 = (x0 + 1).coerceIn(0, cropW - 1)
-                val wx = srcXf - x0
+                val wx = clampedX - x0
 
                 val v00 = if (denoised[(minY + y0) * w + (minX + x0)]) 1.0f else 0.0f
                 val v10 = if (denoised[(minY + y0) * w + (minX + x1)]) 1.0f else 0.0f
@@ -164,6 +169,12 @@ object ImageMathPreprocessor {
         rParam: Double = 128.0
     ): BooleanArray {
         val n = width * height
+        // Detect dark-background / chalkboard polarity before Sauvola thresholding
+        var lumSum = 0L
+        for (i in 0 until n) lumSum += luminance[i]
+        val globalMean = if (n > 0) lumSum.toDouble() / n else 255.0
+        val effective = if (globalMean < 128.0) IntArray(n) { 255 - luminance[it] } else luminance
+
         // Compute Integral Image S and Squared Integral Image S2 in O(W*H)
         val s = DoubleArray((width + 1) * (height + 1))
         val s2 = DoubleArray((width + 1) * (height + 1))
@@ -173,7 +184,7 @@ object ImageMathPreprocessor {
             var rowSum = 0.0
             var rowSumSq = 0.0
             for (x in 0 until width) {
-                val lum = luminance[y * width + x].toDouble()
+                val lum = effective[y * width + x].toDouble()
                 rowSum += lum
                 rowSumSq += lum * lum
 
@@ -207,7 +218,7 @@ object ImageMathPreprocessor {
                 val stdev = sqrt(variance)
 
                 val threshold = mean * (1.0 + k * (stdev / rParam - 1.0))
-                val isDark = luminance[y * width + x] < threshold
+                val isDark = effective[y * width + x] < threshold
                 binary[y * width + x] = isDark
                 if (isDark) darkCount++
             }

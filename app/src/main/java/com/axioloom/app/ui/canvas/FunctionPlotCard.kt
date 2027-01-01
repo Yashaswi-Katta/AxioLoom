@@ -60,55 +60,66 @@ fun FunctionPlotCard(
     var xMax by remember(functionDef.funcName) { mutableDoubleStateOf(10.0) }
     var scrubParam by remember { mutableStateOf<Double?>(null) }
 
-    // Check for parametric pair: x(t) and y(t)
-    val parametricYDef = remember(functionDef, allFunctions) {
+    // Check for parametric pair: x(t) and y(t) with matching parameter name
+    val parametricYDef = remember(functionDef, allFunctions, paramName) {
         if (functionDef.funcName.equals("x", ignoreCase = true)) {
-            allFunctions.firstOrNull { it.funcName.equals("y", ignoreCase = true) }
+            allFunctions.firstOrNull {
+                it.funcName.equals("y", ignoreCase = true) && it.params.firstOrNull() == paramName
+            }
         } else null
+    }
+    LaunchedEffect(parametricYDef) {
+        if (coordMode == PlotCoordinateMode.PARAMETRIC && parametricYDef == null) {
+            coordMode = PlotCoordinateMode.CARTESIAN
+        }
     }
 
     // 1. Cartesian Points
     val functionMap = remember(allFunctions) { allFunctions.associateBy { it.funcName } }
     val cartesianPoints = remember(functionDef, boundValues, functionMap, xMin, xMax) {
-        FastPlotEvaluator.sample(
+        if (xMin.isFinite() && xMax.isFinite() && xMin < xMax) {
+            FastPlotEvaluator.sample(
+                expr = functionDef.body,
+                paramName = paramName,
+                xMin = xMin,
+                xMax = xMax,
+                sampleCount = 180,
+                bindings = boundValues,
+                functions = functionMap
+            )
+        } else emptyList()
+    }
+
+    // 2. Polar Points: x = r*cos(theta), y = r*sin(theta)
+    val polarPoints = remember(functionDef, boundValues, functionMap) {
+        FastPlotEvaluator.samplePolar(
             expr = functionDef.body,
             paramName = paramName,
-            xMin = xMin,
-            xMax = xMax,
-            sampleCount = 180,
+            sampleCount = 360,
             bindings = boundValues,
             functions = functionMap
         )
     }
 
-    // 2. Polar Points: x = r*cos(theta), y = r*sin(theta)
-    val polarPoints = remember(functionDef, boundValues) {
-        FastPlotEvaluator.samplePolar(
-            expr = functionDef.body,
-            paramName = paramName,
-            sampleCount = 360,
-            bindings = boundValues
-        )
-    }
-
     // 3. Parametric Points: (x(t), y(t))
-    val parametricPoints = remember(functionDef, parametricYDef, boundValues) {
+    val parametricPoints = remember(functionDef, parametricYDef, boundValues, functionMap) {
         if (parametricYDef != null) {
             FastPlotEvaluator.sampleParametric(
                 xExpr = functionDef.body,
                 yExpr = parametricYDef.body,
                 paramName = paramName,
                 sampleCount = 200,
-                bindings = boundValues
+                bindings = boundValues,
+                functions = functionMap
             )
         } else emptyList()
     }
 
-    // Bounds for Cartesian
-    val validY = cartesianPoints.mapNotNull { if (it.second.isFinite()) it.second else null }
+    // Bounds for Cartesian (guard against extreme Double overflow)
+    val validY = cartesianPoints.mapNotNull { if (it.second.isFinite() && abs(it.second) < 1e150) it.second else null }
     val rawYMin = if (validY.isNotEmpty()) validY.minOrNull() ?: -10.0 else -10.0
     val rawYMax = if (validY.isNotEmpty()) validY.maxOrNull() ?: 10.0 else 10.0
-    val yPadding = if (rawYMax > rawYMin) (rawYMax - rawYMin) * 0.12 else 2.0
+    val yPadding = if (rawYMax > rawYMin && (rawYMax - rawYMin).isFinite()) (rawYMax - rawYMin) * 0.12 else 2.0
     val yMin = rawYMin - yPadding
     val yMax = rawYMax + yPadding
 
@@ -161,13 +172,13 @@ fun FunctionPlotCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (coordMode == PlotCoordinateMode.CARTESIAN) {
                         TextButton(onClick = {
-                            val span = (xMax - xMin) * 0.75
+                            val span = ((xMax - xMin) * 0.75).coerceIn(1e-6, 1e9)
                             val mid = (xMin + xMax) / 2.0
                             xMin = mid - span / 2.0
                             xMax = mid + span / 2.0
                         }) { Text("+", color = Color(0xFFF4F5F7)) }
                         TextButton(onClick = {
-                            val span = (xMax - xMin) * 1.33
+                            val span = ((xMax - xMin) * 1.33).coerceIn(1e-6, 1e9)
                             val mid = (xMin + xMax) / 2.0
                             xMin = mid - span / 2.0
                             xMax = mid + span / 2.0
@@ -191,7 +202,7 @@ fun FunctionPlotCard(
                     .pointerInput(coordMode, xMin, xMax) {
                         detectTapGestures(
                             onTap = { offset ->
-                                if (coordMode == PlotCoordinateMode.CARTESIAN) {
+                                if (coordMode == PlotCoordinateMode.CARTESIAN && size.width > 0) {
                                     scrubParam = xMin + (offset.x / size.width.toFloat()) * (xMax - xMin)
                                 }
                             }
@@ -200,7 +211,7 @@ fun FunctionPlotCard(
                     .pointerInput(coordMode, xMin, xMax) {
                         detectDragGestures(
                             onDrag = { change, _ ->
-                                if (coordMode == PlotCoordinateMode.CARTESIAN) {
+                                if (coordMode == PlotCoordinateMode.CARTESIAN && size.width > 0) {
                                     scrubParam = (xMin + (change.position.x / size.width.toFloat()) * (xMax - xMin)).coerceIn(xMin, xMax)
                                 }
                             },
@@ -267,7 +278,7 @@ fun FunctionPlotCard(
 
                             // Touch Cursor
                             scrubParam?.let { sx ->
-                                val sy = FastPlotEvaluator.evaluate(functionDef.body, mapOf(paramName to sx), boundValues)
+                                val sy = FastPlotEvaluator.evaluate(functionDef.body, mapOf(paramName to sx), boundValues, functionMap)
                                 if (sy.isFinite()) {
                                     val px = worldX(sx)
                                     val py = worldY(sy).coerceIn(0f, h)
@@ -283,10 +294,12 @@ fun FunctionPlotCard(
                             val centerY = h / 2f
                             val maxRadius = min(centerX, centerY) * 0.85f
 
-                            // Find maximum magnitude for normalization
+                            // Find maximum magnitude for normalization (skip extreme values that overflow hypot)
                             val maxR = polarPoints.mapNotNull {
-                                if (it.first.isFinite() && it.second.isFinite()) hypot(it.first, it.second) else null
-                            }.maxOrNull()?.coerceAtLeast(1e-4) ?: 1.0
+                                if (it.first.isFinite() && it.second.isFinite() && abs(it.first) < 1e150 && abs(it.second) < 1e150) {
+                                    hypot(it.first, it.second)
+                                } else null
+                            }.maxOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.coerceAtLeast(1e-4) ?: 1.0
 
                             val scale = (maxRadius / maxR).toFloat()
 
@@ -331,8 +344,8 @@ fun FunctionPlotCard(
                         }
 
                         PlotCoordinateMode.PARAMETRIC -> {
-                            val validX = parametricPoints.mapNotNull { if (it.first.isFinite()) it.first else null }
-                            val validYPar = parametricPoints.mapNotNull { if (it.second.isFinite()) it.second else null }
+                            val validX = parametricPoints.mapNotNull { if (it.first.isFinite() && abs(it.first) < 1e150) it.first else null }
+                            val validYPar = parametricPoints.mapNotNull { if (it.second.isFinite() && abs(it.second) < 1e150) it.second else null }
                             if (validX.isNotEmpty() && validYPar.isNotEmpty()) {
                                 val pXMin = validX.minOrNull() ?: -5.0
                                 val pXMax = validX.maxOrNull() ?: 5.0

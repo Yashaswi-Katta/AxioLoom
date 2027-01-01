@@ -105,7 +105,11 @@ class OfflineCasEngine : Closeable {
                 SymbolicTransform.TRIG_EXPAND -> "TrigExpand(${compiled.command})"
                 SymbolicTransform.TRIG_REDUCE -> "TrigReduce(${compiled.command})"
                 SymbolicTransform.TAYLOR_SERIES -> {
-                    val primarySymbol = intent.referencedSymbols.firstOrNull { it.kind == SymbolKey.Kind.VALUE }?.name ?: "x"
+                    val primarySymbol = when (intent) {
+                        is MathIntent.FunctionDef -> intent.params.firstOrNull()
+                        is MathIntent.EquationSolve -> intent.targetVar
+                        else -> intent.referencedSymbols.firstOrNull { it.kind == SymbolKey.Kind.VALUE }?.name
+                    } ?: "x"
                     val seriesVar = SymjaCompiler.encode(primarySymbol)
                     "Normal(Series(${compiled.command},{$seriesVar,0,5}))"
                 }
@@ -168,31 +172,35 @@ class OfflineCasEngine : Closeable {
             else -> false
         }
         if (!collect(intent.lhs, 1.0) || !collect(intent.rhs, -1.0)) return null
-        val a = coeffs[2]
-        val b = coeffs[1]
-        val c = coeffs[0]
-        if (kotlin.math.abs(a) < 1e-12) return null
+        val rawA = coeffs[2]
+        if (kotlin.math.abs(rawA) < 1e-12) return null
+        val bn = coeffs[1] / rawA
+        val cn = coeffs[0] / rawA
         val x = SymjaCompiler.encode(indep)
         val y = SymjaCompiler.encode(dep)
-        val disc = b * b - 4.0 * a * c
-        val twoA = 2.0 * a
+        val disc = bn * bn - 4.0 * cn
+        val discTol = 1e-9 * maxOf(1.0, bn * bn + 4.0 * kotlin.math.abs(cn))
         fun fmt(v: Double): String {
             val rounded = kotlin.math.round(v)
-            return if (kotlin.math.abs(v - rounded) < 1e-9) rounded.toLong().toString() else v.toString()
+            return if (kotlin.math.abs(v) < 1e15 && kotlin.math.abs(v - rounded) < 1e-9) {
+                rounded.toLong().toString()
+            } else {
+                v.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1")
+            }
         }
         val rhs = when {
-            disc > 1e-9 -> {
-                val r1 = (-b + kotlin.math.sqrt(disc)) / twoA
-                val r2 = (-b - kotlin.math.sqrt(disc)) / twoA
+            disc > discTol -> {
+                val r1 = (-bn + kotlin.math.sqrt(disc)) / 2.0
+                val r2 = (-bn - kotlin.math.sqrt(disc)) / 2.0
                 "C(1)*E^(${fmt(r1)}*$x) + C(2)*E^(${fmt(r2)}*$x)"
             }
-            kotlin.math.abs(disc) <= 1e-9 -> {
-                val r = -b / twoA
+            kotlin.math.abs(disc) <= discTol -> {
+                val r = -bn / 2.0
                 "(C(1) + C(2)*$x)*E^(${fmt(r)}*$x)"
             }
             else -> {
-                val alpha = -b / twoA
-                val beta = kotlin.math.sqrt(-disc) / kotlin.math.abs(twoA)
+                val alpha = -bn / 2.0
+                val beta = kotlin.math.sqrt(-disc) / 2.0
                 val env = if (kotlin.math.abs(alpha) < 1e-9) "" else "E^(${fmt(alpha)}*$x)*"
                 "${env}(C(1)*Cos(${fmt(beta)}*$x) + C(2)*Sin(${fmt(beta)}*$x))"
             }

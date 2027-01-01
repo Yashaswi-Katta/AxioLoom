@@ -65,11 +65,14 @@ fun DryInkCanvas(
             try {
                 workspace.blocks.forEach { block ->
                     val bounds = block.bounds
+                    val statusPeek = graph.blocks[block.id]?.status ?: block.status
+                    val rightMargin = if (statusPeek is BlockStatus.Error) maxOf(350f, 1200f / viewport.scale) else 500f
+                    val anchorPeek = block.resultAnchorPoint
                     val expandedBounds = androidx.compose.ui.geometry.Rect(
-                        bounds.left - 16f,
-                        bounds.top - 16f,
-                        bounds.right + 350f, // account for result anchor and rendered LaTeX result
-                        bounds.bottom + 16f
+                        minOf(bounds.left - 16f, (anchorPeek?.x ?: bounds.left) - 16f),
+                        minOf(bounds.top - 16f, (anchorPeek?.y ?: bounds.top) - 48f),
+                        maxOf(bounds.right + rightMargin, (anchorPeek?.x ?: bounds.right) + rightMargin),
+                        maxOf(bounds.bottom + 16f, (anchorPeek?.y ?: bounds.bottom) + 48f)
                     )
                     // Viewport Frustum Culling
                     if (!visibleWorld.touches(expandedBounds)) return@forEach
@@ -213,8 +216,7 @@ fun DryInkCanvas(
 private fun drawFallbackStroke(canvas: android.graphics.Canvas, timedStroke: com.axioloom.app.domain.model.TimedStroke) {
     val pts = timedStroke.geometry.points
     if (pts.isEmpty()) return
-    val ox = timedStroke.translationOffset.x
-    val oy = timedStroke.translationOffset.y
+    // TimedStroke.translate already translates geometry.points; do not add translationOffset again.
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
         style = Paint.Style.STROKE
@@ -224,13 +226,13 @@ private fun drawFallbackStroke(canvas: android.graphics.Canvas, timedStroke: com
     }
     if (pts.size == 1) {
         paint.style = Paint.Style.FILL
-        canvas.drawCircle(pts[0].x + ox, pts[0].y + oy, 2.0f, paint)
+        canvas.drawCircle(pts[0].x, pts[0].y, 2.0f, paint)
         return
     }
     val path = android.graphics.Path()
-    path.moveTo(pts[0].x + ox, pts[0].y + oy)
+    path.moveTo(pts[0].x, pts[0].y)
     for (i in 1 until pts.size) {
-        path.lineTo(pts[i].x + ox, pts[i].y + oy)
+        path.lineTo(pts[i].x, pts[i].y)
     }
     canvas.drawPath(path, paint)
 }

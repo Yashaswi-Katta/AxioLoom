@@ -16,7 +16,7 @@ public final class StackLocator {
     }
 
     public Class<?> getCallerClass(final int depth) {
-        return StackLocatorUtil.getCallerClass(depth);
+        return StackLocatorUtil.getCallerClass(depth + 1);
     }
 
     public Class<?> getCallerClass(final String fqcn) {
@@ -36,7 +36,7 @@ public final class StackLocator {
     }
 
     public StackTraceElement getStackTraceElement(final int depth) {
-        return StackLocatorUtil.getStackTraceElement(depth);
+        return StackLocatorUtil.getStackTraceElement(depth + 1);
     }
 
     public Deque<Class<?>> getCurrentStackTrace() {

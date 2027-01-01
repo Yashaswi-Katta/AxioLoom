@@ -30,6 +30,7 @@ data class StableClusterMatch(val newClusterIndex: Int, val previousClusterIndex
  * workspace-pixel coordinate system as the stroke geometries. Connectors are symmetric by design.
  */
 class SpatialBlockGrouper {
+    private val revisionCounter = java.util.concurrent.atomic.AtomicLong(0L)
     data class GeometryResult(val medianHeightPx: Float, val clusters: List<StrokeCluster>)
 
     fun clusterGeometry(geometries: List<StrokeGeometry>): GeometryResult {
@@ -77,17 +78,25 @@ class SpatialBlockGrouper {
             val unchanged = prior != null && prior.strokeIds == cluster.strokeIds
             val orderedStrokes = cluster.geometries.map { byId.getValue(it.id) }
             val medianHeight = medianStrokeHeight(orderedStrokes, result.medianHeightPx)
-            val anchor = findTerminalEquals(orderedStrokes.map { it.geometry }, result.medianHeightPx)
+            val anchor = findTerminalEquals(orderedStrokes.map { it.geometry }, medianHeight)
             if (unchanged) {
                 prior!!.copy(strokes = orderedStrokes, bounds = cluster.bounds, medianStrokeHeight = medianHeight, resultAnchorPoint = anchor)
             } else {
+                val allocated = revisionCounter.getAndIncrement()
+                val minNext = (prior?.revision ?: -1L) + 1L
+                val nextRev = if (allocated < minNext) {
+                    revisionCounter.updateAndGet { cur -> maxOf(cur, minNext + 1L) }
+                    minNext
+                } else {
+                    allocated
+                }
                 EquationBlock(
                     id = prior?.id ?: UUID.randomUUID(),
                     strokes = orderedStrokes,
                     bounds = cluster.bounds,
                     medianStrokeHeight = medianHeight,
                     resultAnchorPoint = anchor,
-                    revision = (prior?.revision ?: -1L) + 1L
+                    revision = nextRev
                 )
             }
         }
@@ -149,7 +158,7 @@ class SpatialBlockGrouper {
         return best?.let { (first, second) ->
             // Only treat '=' as a terminal evaluation anchor if no other stroke sits to its right
             val hasTrailingStroke = strokes.any { s ->
-                s !== first.geometry && s !== second.geometry && s.centerlineBounds.left > bestRight
+                s !== first.geometry && s !== second.geometry && s.centerlineBounds.center.x > bestRight
             }
             if (hasTrailingStroke) null
             else Offset(bestRight, (first.bounds.center.y + second.bounds.center.y) / 2f)

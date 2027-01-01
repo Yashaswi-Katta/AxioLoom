@@ -80,7 +80,8 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
 
         val fa = evaluateNumeric(fSymjaExpr, variable, a)
         val fb = evaluateNumeric(fSymjaExpr, variable, b)
-        val faEqualsFb = abs(fa - fb) < 1e-4
+        val tol = 1e-4 * maxOf(1.0, abs(fa), abs(fb))
+        val faEqualsFb = fa.isFinite() && fb.isFinite() && abs(fa - fb) < tol
 
         val derivLatex = cas.evalCommandToLatex("D($fSymjaExpr, $variable)")
 
@@ -173,8 +174,9 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val solveCmd = "Solve(D($fSymjaExpr, $variable) == (${secantSlope.toSymja()}), $variable)"
         val (symRoots, numRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
 
-        val tangentLines = numRoots.map { c ->
+        val tangentLines = numRoots.mapNotNull { c ->
             val fc = evaluateNumeric(fSymjaExpr, variable, c)
+            if (!fc.isFinite()) return@mapNotNull null
             val tangentEquation = cas.evalCommandToLatex("Expand((${secantSlope.toSymja()}) * ($variable - (${c.toSymja()})) + (${fc.toSymja()}))")
             TangentLine(
                 c = c,
@@ -228,9 +230,9 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val ratioLatex = if (gDiffNonZero && ratioValid) cas.evalCommandToLatex("Together(((${fb.toSymja()}) - (${fa.toSymja()})) / ((${gb.toSymja()}) - (${ga.toSymja()})))") else "\\text{Undefined}"
 
         val continuous = fCont && gCont
-        val differentiable = fDiff && gDiff && gDiffNonZero && ratioValid
+        val differentiable = fDiff && gDiff
 
-        if (!continuous || !differentiable) {
+        if (!continuous || !differentiable || !gDiffNonZero || !ratioValid) {
             return CauchyMvtResult(
                 continuous = continuous,
                 differentiable = differentiable,
@@ -249,9 +251,19 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             )
         }
 
-        // Solve f'(c) / g'(c) == ratio => f'(c) - ratio * g'(c) == 0
+        // Solve f'(c) / g'(c) == ratio => f'(c) - ratio * g'(c) == 0, excluding points where g'(c) == 0
         val solveCmd = "Solve(D($fSymjaExpr, $variable) - (${ratio.toSymja()}) * D($gSymjaExpr, $variable) == 0, $variable)"
-        val (symRoots, numRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
+        val (rawSymRoots, rawNumRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
+        val gPrimeExpr = "D($gSymjaExpr, $variable)"
+        val symRoots = mutableListOf<String>()
+        val numRoots = mutableListOf<Double>()
+        for (i in rawNumRoots.indices) {
+            val gPrimeAtC = evaluateNumeric(gPrimeExpr, variable, rawNumRoots[i])
+            if (gPrimeAtC.isFinite() && abs(gPrimeAtC) > 1e-9) {
+                symRoots += rawSymRoots[i]
+                numRoots += rawNumRoots[i]
+            }
+        }
 
         return CauchyMvtResult(
             continuous = true,
@@ -279,15 +291,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         return try {
             val cmd = "N(ReplaceAll($expr, $variable -> (${value.toSymja()})))"
             val raw = cas.evalRaw(cmd)
-            val cleaned = raw.replace("*10^", "e").replace("*10**", "e").trim()
-            cleaned.toDoubleOrNull() ?: run {
-                val transpiled = runCatching { LatexToSymjaTranspiler().transpile(expr).intent }.getOrNull()
-                if (transpiled is MathIntent.EvaluationQuery) {
-                    val fast = FastPlotEvaluator.evaluate(transpiled.expression, mapOf(variable to value))
-                    if (fast.isFinite()) return fast
-                }
-                Double.NaN
-            }
+            parseSymjaDouble(raw) ?: Double.NaN
         } catch (_: Exception) {
             Double.NaN
         }
@@ -300,15 +304,15 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         b: Double
     ): Pair<Boolean, Boolean> {
         return try {
-            // Check denominator singularities
-            val denomSolve = cas.evalRaw("N(Solve(Denominator($expr) == 0, $variable))")
-            val denomRoots = extractRootsFromSymja(denomSolve)
+            // Check denominator singularities after combining terms with Together
+            val denomSolve = cas.evalRaw("N(Solve(Denominator(Together($expr)) == 0, $variable))")
+            val denomRoots = extractRootsFromSymja(denomSolve, variable)
             val hasSingularity = denomRoots.any { it in a..b }
             if (hasSingularity) return false to false
 
             // Check derivative denominator singularities for differentiability on (a, b)
             val derivDenomSolve = cas.evalRaw("N(Solve(Denominator(Together(D($expr, $variable))) == 0, $variable))")
-            val derivRoots = extractRootsFromSymja(derivDenomSolve)
+            val derivRoots = extractRootsFromSymja(derivDenomSolve, variable)
             val eps = 1e-6
             val hasDiffSingularity = derivRoots.any { it > (a + eps) && it < (b - eps) }
             if (hasDiffSingularity) return true to false
@@ -336,8 +340,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             try {
                 val numRaw = cas.evalRaw("N($symRoot)")
                 if (!COMPLEX_I_REGEX.containsMatchIn(numRaw) && !numRaw.contains("Indeterminate") && !numRaw.contains("Infinity")) {
-                    val cleaned = numRaw.replace("*10^", "e").replace("*10**", "e").trim()
-                    val n = cleaned.toDoubleOrNull()
+                    val n = parseSymjaDouble(numRaw)
                     if (n != null && !n.isNaN() && n.isFinite() && n > (a + eps) && n < (b - eps)) {
                         validSym += symRoot
                         validNum += n
@@ -349,20 +352,17 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         return validSym to validNum
     }
 
-    private fun extractNumericRootsFromSymja(raw: String, variable: String): List<Double> {
-        val results = mutableListOf<Double>()
-        val regex = Regex("""$variable\s*->\s*([0-9eE.+\-]+)""")
-        regex.findAll(raw).forEach { match ->
-            val v = match.groupValues[1].toDoubleOrNull()
-            if (v != null) results += v
-        }
-        return results
+    private fun parseSymjaDouble(raw: String): Double? {
+        val cleaned = raw.trim()
+            .replace(Regex("""\*10\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*10\*\*(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+        return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
     private fun extractSymbolicRootsFromSymja(raw: String, variable: String): List<String> {
         val results = mutableListOf<String>()
-        // Match {variable -> expression}
-        val regex = Regex("""$variable\s*->\s*([^,\}]+)""")
+        val regex = Regex("""\b${Regex.escape(variable)}\s*->\s*([^,\}]+)""")
         regex.findAll(raw).forEach { match ->
             val sym = match.groupValues[1].trim()
             if (!COMPLEX_I_REGEX.containsMatchIn(sym) && !sym.contains("Indeterminate") && !sym.contains("Infinity")) { // exclude complex/non-finite
@@ -372,17 +372,11 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         return results
     }
 
-    private fun Double.toSymja(): String = this.toString().replace("E", "*10^").replace("e", "*10^")
+    private fun extractRootsFromSymja(raw: String, variable: String): List<Double> {
+        return extractSymbolicRootsFromSymja(raw, variable).mapNotNull { parseSymjaDouble(it) }
+    }
+
+    private fun Double.toSymja(): String = this.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1")
 
     private val COMPLEX_I_REGEX = Regex("""\bI\b""")
-
-    private fun extractRootsFromSymja(raw: String): List<Double> {
-        val results = mutableListOf<Double>()
-        val regex = Regex("""->\s*([0-9eE.+\-]+)""")
-        regex.findAll(raw).forEach { match ->
-            val v = match.groupValues[1].toDoubleOrNull()
-            if (v != null) results += v
-        }
-        return results
-    }
 }

@@ -36,7 +36,9 @@ class WorkspaceStorage(private val context: Context) {
             val strokeObj = JSONObject()
             strokeObj.put("id", timed.id.toString())
             strokeObj.put("finishedAtMillis", timed.finishedAtMillis)
-            val bSize = runCatching { timed.stroke.brush.size.toDouble() }.getOrDefault(3.0)
+            val bSize = if (timed.hasNativeStroke) {
+                runCatching { timed.stroke.brush.size.toDouble() }.getOrDefault(3.5).takeIf { it.isFinite() } ?: 3.5
+            } else 3.5
             strokeObj.put("brushSize", bSize)
             strokeObj.put("brushColor", Color.WHITE)
 
@@ -90,7 +92,11 @@ class WorkspaceStorage(private val context: Context) {
         root.put("blocks", blocksArray)
 
         try {
-            tmpFile.writeText(root.toString(), Charsets.UTF_8)
+            java.io.FileOutputStream(tmpFile).use { out ->
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
             if (!tmpFile.renameTo(workspaceFile)) {
                 tmpFile.copyTo(workspaceFile, overwrite = true)
             }
@@ -105,9 +111,11 @@ class WorkspaceStorage(private val context: Context) {
         parser: LatexToSymjaTranspiler,
         graph: ReactiveSymbolGraph
     ): InkWorkspaceState? {
-        if (!workspaceFile.exists() || workspaceFile.length() == 0L) return null
+        val text = synchronized(this) {
+            if (!workspaceFile.exists() || workspaceFile.length() == 0L) return null
+            runCatching { workspaceFile.readText(Charsets.UTF_8) }.getOrNull()
+        } ?: return null
         return try {
-            val text = workspaceFile.readText(Charsets.UTF_8)
             val root = JSONObject(text)
             val version = root.optLong("version", 0L)
 
@@ -147,15 +155,21 @@ class WorkspaceStorage(private val context: Context) {
 
             val blocksArray = root.optJSONArray("blocks") ?: JSONArray()
             val definedInWorkspace = mutableSetOf<String>()
-            val assignRegex = Regex("""^([a-zA-Z_][a-zA-Z0-9_]*)\s*=""")
-            val funcRegex = Regex("""^([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*\)\s*=""")
+            val assignRegex = Regex("""^([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)?)\s*=(?!=)(.*)$""")
             for (k in 0 until blocksArray.length()) {
                 val bObj = blocksArray.getJSONObject(k)
-                val latex = bObj.optString("recognizedLatex", "").trim()
-                assignRegex.find(latex)?.let { definedInWorkspace.add(it.groupValues[1]) }
-                funcRegex.find(latex)?.let { definedInWorkspace.add(it.groupValues[1]) }
+                if (bObj.isNull("recognizedLatex")) continue
+                val latex = bObj.getString("recognizedLatex").trim()
+                val match = assignRegex.find(latex) ?: continue
+                val lhs = match.groupValues[1]
+                val rhs = match.groupValues[2]
+                if (!Regex("""\b${Regex.escape(lhs)}\b""").containsMatchIn(rhs)) {
+                    definedInWorkspace.add(lhs)
+                }
             }
-            val reconstructedBlocks = mutableListOf<EquationBlock>()
+            data class PendingUpsert(val id: UUID, val intent: com.axioloom.app.domain.model.MathIntent, val transform: com.axioloom.app.domain.model.SymbolicTransform)
+            val pendingUpserts = mutableListOf<PendingUpsert>()
+            val draftBlocks = mutableListOf<EquationBlock>()
 
             for (i in 0 until blocksArray.length()) {
                 val blockObj = blocksArray.getJSONObject(i)
@@ -205,6 +219,7 @@ class WorkspaceStorage(private val context: Context) {
                 var intent = null as com.axioloom.app.domain.model.MathIntent?
                 var cleanLatex = recognizedLatex
                 var finalTarget = solveTarget
+                var initialStatus: BlockStatus = BlockStatus.Dirty
 
                 if (recognizedLatex != null) {
                     try {
@@ -218,14 +233,13 @@ class WorkspaceStorage(private val context: Context) {
                         }
                         intent = transpiled.intent
                         cleanLatex = transpiled.cleanLatex
-                        graph.upsert(id, transpiled.intent, transform)
-                    } catch (_: Exception) {
-                        // Keep block as Dirty if parse fails
+                        pendingUpserts += PendingUpsert(id, transpiled.intent, transform)
+                    } catch (e: Exception) {
+                        initialStatus = BlockStatus.Error(e.message ?: "Parse error")
                     }
                 }
 
-                val graphBlock = graph.state.value.blocks[id]
-                reconstructedBlocks += EquationBlock(
+                draftBlocks += EquationBlock(
                     id = id,
                     strokes = blockStrokes,
                     bounds = bounds,
@@ -234,14 +248,20 @@ class WorkspaceStorage(private val context: Context) {
                     revision = revision,
                     recognizedLatex = cleanLatex,
                     intent = intent,
-                    result = graphBlock?.result,
-                    status = graphBlock?.status ?: if (recognizedLatex != null) BlockStatus.Dirty else BlockStatus.Dirty,
+                    result = null,
+                    status = initialStatus,
                     solveTarget = finalTarget,
                     candidateSolveVars = candidateList,
                     displayMode = displayMode,
                     transform = transform,
                     alternatives = altsList
                 )
+            }
+
+            pendingUpserts.forEach { graph.upsert(it.id, it.intent, it.transform) }
+            val reconstructedBlocks = draftBlocks.map { b ->
+                val gb = graph.state.value.blocks[b.id]
+                if (gb != null) b.copy(result = gb.result, status = gb.status) else b
             }
 
             InkWorkspaceState(

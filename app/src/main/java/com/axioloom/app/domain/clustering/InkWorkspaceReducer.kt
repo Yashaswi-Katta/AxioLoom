@@ -54,7 +54,11 @@ class InkWorkspaceReducer(
             old == null || old.revision != next.revision
         }.mapTo(linkedSetOf()) { it.id }
         val removed = state.blocks.mapNotNullTo(linkedSetOf()) { old -> old.id.takeIf { it !in nextIds } }
-        val invalidated = affectedOld.filterTo(linkedSetOf()) { it in nextIds }
+        val nextById = nextBlocks.associateBy { it.id }
+        val invalidated = (affectedOld + state.blocks.filter { old ->
+            val next = nextById[old.id]
+            next != null && next.strokeIds != old.strokeIds
+        }.map { it.id }).filterTo(linkedSetOf()) { it in nextIds }
         return StrokeCommitResult(
             state = InkWorkspaceState(nextStrokes.toList(), nextBlocks.toList(), state.version + 1),
             scratchDecision = decision,
@@ -72,6 +76,9 @@ class InkWorkspaceReducer(
             return StrokeCommitResult(state, null, emptySet(), emptySet(), emptySet())
         }
         val nextStrokes = state.strokes.filterNot { it.id in erasedStrokeIds }
+        if (nextStrokes.size == state.strokes.size) {
+            return StrokeCommitResult(state, null, emptySet(), emptySet(), emptySet())
+        }
         val affectedOld = state.blocks.filter { block -> block.strokeIds.any(erasedStrokeIds::contains) }.mapTo(linkedSetOf()) { it.id }
         val nextBlocks = grouper.group(nextStrokes, state.blocks)
         val nextIds = nextBlocks.mapTo(HashSet()) { it.id }
@@ -81,7 +88,11 @@ class InkWorkspaceReducer(
             old == null || old.revision != next.revision
         }.mapTo(linkedSetOf()) { it.id }
         val removed = state.blocks.mapNotNullTo(linkedSetOf()) { old -> old.id.takeIf { it !in nextIds } }
-        val invalidated = affectedOld.filterTo(linkedSetOf()) { it in nextIds }
+        val nextById = nextBlocks.associateBy { it.id }
+        val invalidated = (affectedOld + state.blocks.filter { old ->
+            val next = nextById[old.id]
+            next != null && next.strokeIds != old.strokeIds
+        }.map { it.id }).filterTo(linkedSetOf()) { it in nextIds }
         return StrokeCommitResult(
             state = InkWorkspaceState(nextStrokes.toList(), nextBlocks.toList(), state.version + 1),
             scratchDecision = null,

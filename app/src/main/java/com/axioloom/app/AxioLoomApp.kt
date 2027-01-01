@@ -19,33 +19,41 @@ class AxioLoomApp : Application() {
         var lastCrash: String? = null
             private set
 
+        @Volatile
+        var previousLaunchAbortedStage: String? = null
+            private set
+
         fun recordCrash(context: Context, error: Throwable) {
-            val report = buildString {
-                appendLine("${error::class.java.name}: ${error.message ?: "No error message"}")
-                for (element in error.stackTrace.take(30)) {
-                    appendLine("  at $element")
-                }
-                var cause = error.cause
-                var depth = 0
-                while (cause != null && depth < 4) {
-                    appendLine("Caused by ${cause::class.java.name}: ${cause.message ?: ""}")
-                    for (element in cause.stackTrace.take(20)) {
+            try {
+                val report = buildString {
+                    appendLine("${error::class.java.name}: ${error.message ?: "No error message"}")
+                    for (element in error.stackTrace.take(30)) {
                         appendLine("  at $element")
                     }
-                    cause = cause.cause
-                    depth++
+                    var cause = error.cause
+                    var depth = 0
+                    while (cause != null && depth < 4) {
+                        appendLine("Caused by ${cause::class.java.name}: ${cause.message ?: ""}")
+                        for (element in cause.stackTrace.take(20)) {
+                            appendLine("  at $element")
+                        }
+                        cause = cause.cause
+                        depth++
+                    }
                 }
+                lastCrash = report
+                runCatching {
+                    val prefs = context.getSharedPreferences("axioloom_crash_log", Context.MODE_PRIVATE)
+                    prefs.edit().putString("last_fatal_crash", report).commit()
+                }
+                runCatching {
+                    context.getExternalFilesDir(null)?.let { dir ->
+                        File(dir, "axioloom_crash.txt").writeText(report)
+                    }
+                }
+                StartupLogger.logStage(context, "FATAL_JAVA_EXCEPTION: ${error::class.java.simpleName}: ${error.message}")
+            } catch (_: Throwable) {
             }
-            lastCrash = report
-            runCatching {
-                val prefs = context.getSharedPreferences("axioloom_crash_log", Context.MODE_PRIVATE)
-                prefs.edit().putString("last_fatal_crash", report).commit()
-            }
-            runCatching {
-                val extFile = File(context.getExternalFilesDir(null), "axioloom_crash.txt")
-                extFile.writeText(report)
-            }
-            StartupLogger.logStage(context, "FATAL_JAVA_EXCEPTION: ${error::class.java.simpleName}: ${error.message}")
         }
 
         fun getSavedCrash(context: Context): String? {
@@ -57,29 +65,39 @@ class AxioLoomApp : Application() {
 
         fun clearSavedCrash(context: Context) {
             lastCrash = null
+            previousLaunchAbortedStage = null
             runCatching {
                 val prefs = context.getSharedPreferences("axioloom_crash_log", Context.MODE_PRIVATE)
                 prefs.edit().remove("last_fatal_crash").commit()
             }
             runCatching {
-                File(context.getExternalFilesDir(null), "axioloom_crash.txt").delete()
+                context.getExternalFilesDir(null)?.let { dir ->
+                    File(dir, "axioloom_crash.txt").delete()
+                }
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        if (StartupLogger.wasPreviousLaunchAborted(this)) {
+            previousLaunchAbortedStage = StartupLogger.getLastStage(this)
+        }
         StartupLogger.clear(this)
         StartupLogger.logStage(this, "STAGE_APP_ON_CREATE")
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            Log.e("AxioLoomApp", "FATAL CRASH on thread ${thread.name}: ${throwable.message}", throwable)
-            recordCrash(this, throwable)
-            if (defaultHandler != null) {
-                defaultHandler.uncaughtException(thread, throwable)
-            } else {
-                android.os.Process.killProcess(android.os.Process.myPid())
-                System.exit(10)
+            try {
+                Log.e("AxioLoomApp", "FATAL CRASH on thread ${thread.name}: ${throwable.message}", throwable)
+                recordCrash(this, throwable)
+            } catch (_: Throwable) {
+            } finally {
+                if (defaultHandler != null) {
+                    defaultHandler.uncaughtException(thread, throwable)
+                } else {
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                    System.exit(10)
+                }
             }
         }
     }

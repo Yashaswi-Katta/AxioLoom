@@ -18,13 +18,14 @@ object StartupLogger {
     fun logStage(context: Context, stage: String) {
         runCatching {
             val file = File(context.filesDir, FILE_NAME)
+            val sanitized = stage.replace('\r', ' ').replace('\n', ' ')
             FileOutputStream(file, true).use { out ->
-                val entry = "${System.currentTimeMillis()}: $stage\n"
+                val entry = "${System.currentTimeMillis()}: $sanitized\n"
                 out.write(entry.toByteArray(Charsets.UTF_8))
                 out.flush()
                 out.fd.sync()
             }
-            Log.d("StartupLogger", "Stage: $stage")
+            Log.d("StartupLogger", "Stage: $sanitized")
         }
     }
 

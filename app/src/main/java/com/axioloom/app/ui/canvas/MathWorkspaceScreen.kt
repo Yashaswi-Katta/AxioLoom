@@ -15,12 +15,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.axioloom.app.domain.cas.DerivationStep
@@ -84,6 +87,7 @@ import com.axioloom.app.domain.model.CasMode
 import com.axioloom.app.domain.model.EquationBlock
 import com.axioloom.app.domain.model.MathExpr
 import com.axioloom.app.domain.model.MathIntent
+import com.axioloom.app.domain.model.SymbolKey
 import com.axioloom.app.domain.model.SymbolicTransform
 import com.axioloom.app.ml.hmer.ExternalModelStatus
 import com.axioloom.app.ui.AxioLoomViewModel
@@ -103,7 +107,9 @@ import com.axioloom.app.ui.theme.PlotIcon
 import com.axioloom.app.ui.theme.StepsIcon
 import com.axioloom.app.ui.theme.TemplatesIcon
 import com.axioloom.app.ui.theme.UmbraColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -125,17 +131,30 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
     val context = LocalContext.current
     val workspace by viewModel.inkWorkspace.collectAsState()
 
+    val coroutineScope = rememberCoroutineScope()
+
     val pdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    viewModel.exportPdf(out, PdfTheme.DARK_ENGINEERING)
+            coroutineScope.launch {
+                val err = withContext(Dispatchers.IO) {
+                    try {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: return@withContext "Could not open destination stream"
+                        stream.use { out ->
+                            viewModel.exportPdf(out, PdfTheme.DARK_ENGINEERING)
+                        }
+                        null
+                    } catch (e: Exception) {
+                        e.message ?: e::class.java.simpleName
+                    }
                 }
-                Toast.makeText(context, "Exported PDF successfully", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "PDF export failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                if (err == null) {
+                    Toast.makeText(context, "Exported PDF successfully", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "PDF export failed: $err", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -152,7 +171,6 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
     val pages by viewModel.pages.collectAsState()
     val currentPage by viewModel.currentPage.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
-    val coroutineScope = rememberCoroutineScope()
 
     val viewport = remember { ViewportState() }
     var selectedBlockId by remember { mutableStateOf<UUID?>(null) }
@@ -185,27 +203,56 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         uri?.let {
-            try {
-                context.contentResolver.openInputStream(it)?.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    if (bmp != null) {
-                        viewModel.importImageBitmap(bmp)
-                        Toast.makeText(context, "Preprocessing & recognizing image math...", Toast.LENGTH_SHORT).show()
+            coroutineScope.launch {
+                val (bmp, err) = withContext(Dispatchers.IO) {
+                    try {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        val boundsStream = context.contentResolver.openInputStream(it)
+                            ?: return@withContext null to "Could not open image stream"
+                        boundsStream.use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                            return@withContext null to "Unsupported or empty image"
+                        }
+                        var sampleSize = 1
+                        val maxDim = 2048
+                        while (bounds.outWidth / sampleSize > maxDim || bounds.outHeight / sampleSize > maxDim) {
+                            sampleSize *= 2
+                        }
+                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                        val decodeStream = context.contentResolver.openInputStream(it)
+                            ?: return@withContext null to "Could not open image stream"
+                        val decoded = decodeStream.use { stream -> BitmapFactory.decodeStream(stream, null, decodeOpts) }
+                            ?: return@withContext null to "Could not decode image"
+                        decoded to null
+                    } catch (_: OutOfMemoryError) {
+                        null to "Image is too large to decode"
+                    } catch (e: Exception) {
+                        null to (e.message ?: e::class.java.simpleName)
                     }
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Image import failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                if (bmp != null) {
+                    viewModel.importImageBitmap(bmp)
+                    Toast.makeText(context, "Preprocessing & recognizing image math...", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Image import failed: $err", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
     val boundValues = remember(graph) {
         graph.symbolOwners.mapNotNull { (key, owners) ->
-            if (owners.size == 1) {
+            if (key.kind == SymbolKey.Kind.VALUE && owners.size == 1) {
                 val expr = graph.blocks[owners.single()]?.result?.expression
                 expr?.toDoubleOrNull()?.let { key.name to it }
             } else null
         }.toMap()
+    }
+
+    LaunchedEffect(workspace.blocks) {
+        if (selectedBlockId != null && workspace.blocks.none { it.id == selectedBlockId }) {
+            selectedBlockId = null
+        }
     }
 
     val selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
@@ -216,20 +263,34 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
         com.axioloom.app.StartupLogger.logStage(context, com.axioloom.app.StartupLogger.STAGE_READY)
     }
 
-    // Automatically load derivation steps when STEPS tab is active or selected block changes
-    val activeBlockIntentKey = selectedBlockId?.let { id -> workspace.blocks.firstOrNull { it.id == id }?.ticket }
-        ?: workspace.blocks.firstOrNull { it.intent != null }?.ticket
+    // Automatically load derivation steps when STEPS tab is active or resolved target block changes
+    val resolvedTargetBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
+        ?: workspace.blocks.firstOrNull { it.intent != null }
 
-    LaunchedEffect(activeWorkbenchTab, selectedBlockId, activeBlockIntentKey) {
+    LaunchedEffect(
+        activeWorkbenchTab,
+        resolvedTargetBlock?.id,
+        resolvedTargetBlock?.recognizedLatex,
+        resolvedTargetBlock?.intent,
+        resolvedTargetBlock?.transform,
+        resolvedTargetBlock?.solveTarget,
+        graph.generation
+    ) {
         if (activeWorkbenchTab == WorkbenchTab.STEPS) {
-            val targetId = selectedBlockId ?: workspace.blocks.firstOrNull { it.intent != null }?.id
+            val targetId = resolvedTargetBlock?.id
             if (targetId != null) {
                 isDerivationLoading = true
-                derivationSteps = viewModel.getDerivationSteps(targetId)
-                isDerivationLoading = false
+                try {
+                    derivationSteps = viewModel.getDerivationSteps(targetId)
+                } finally {
+                    isDerivationLoading = false
+                }
             } else {
                 derivationSteps = emptyList()
+                isDerivationLoading = false
             }
+        } else {
+            isDerivationLoading = false
         }
     }
 
@@ -261,6 +322,9 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
         ) {
             // Identity: Logo + Vertical Divider + Notebook Taxonomy
             Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -288,7 +352,10 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                                 text = currentPage?.title ?: "Main Notebook",
                                 color = UmbraColors.TextPrimary,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Text(
                                 text = "▼",
@@ -301,7 +368,8 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             color = UmbraColors.TextMuted,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 9.sp,
-                            letterSpacing = 0.18.sp
+                            letterSpacing = 0.18.sp,
+                            maxLines = 1
                         )
                     }
 
@@ -355,6 +423,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                                 onClick = {
                                     showNotebookMenu = false
                                     viewModel.deleteCurrentPage()
+                                    selectedBlockId = null
                                 }
                             )
                         }
@@ -364,12 +433,13 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
 
             // Right Controls: Mode Pill, CAS Toggle, Undo, Redo, Overflow
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Dynamic HMER Mode Pill (Umbra Section 1)
                 val isHmerNeuralReady by viewModel.isHmerNeuralReady.collectAsState()
-                val isCustomModelActive = viewModel.isCustomModelActive()
+                val isCustomModelActive by viewModel.isCustomModelActive.collectAsState()
                 val pillText = when {
                     isCustomModelActive && isHmerNeuralReady -> "Custom ONNX"
                     isHmerNeuralReady -> "Bundled ONNX"
@@ -618,7 +688,10 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             onSelectBlock = { selectedBlockId = it },
                             onMoveBlock = viewModel::moveBlock,
                             onStartMoveBlock = viewModel::recordMoveBlockUndo,
-                            onDeleteBlock = viewModel::removeBlock,
+                            onDeleteBlock = { id ->
+                                viewModel.removeBlock(id)
+                                if (selectedBlockId == id) selectedBlockId = null
+                            },
                             onEraseAt = viewModel::eraseAt,
                             onStrokeFinished = viewModel::commitFinishedStroke,
                             onTimedStrokeFinished = viewModel::commitFinishedTimedStroke,
@@ -673,6 +746,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             onSelectBlock = {
                                 selectedBlockId = it.id
                                 if (it.intent is MathIntent.FunctionDef) {
+                                    plotSubTab = PlotSubTab.CURVE_1D
                                     activeWorkbenchTab = WorkbenchTab.PLOT
                                 }
                             },
@@ -710,7 +784,10 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             onSelectBlock = { selectedBlockId = it },
                             onMoveBlock = viewModel::moveBlock,
                             onStartMoveBlock = viewModel::recordMoveBlockUndo,
-                            onDeleteBlock = viewModel::removeBlock,
+                            onDeleteBlock = { id ->
+                                viewModel.removeBlock(id)
+                                if (selectedBlockId == id) selectedBlockId = null
+                            },
                             onEraseAt = viewModel::eraseAt,
                             onStrokeFinished = viewModel::commitFinishedStroke,
                             onTimedStrokeFinished = viewModel::commitFinishedTimedStroke,
@@ -862,6 +939,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                                         onSelectBlock = {
                                             selectedBlockId = it.id
                                             if (it.intent is MathIntent.FunctionDef) {
+                                                plotSubTab = PlotSubTab.CURVE_1D
                                                 activeWorkbenchTab = WorkbenchTab.PLOT
                                             }
                                         },
@@ -906,28 +984,26 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                         .background(UmbraColors.AccentDanger, shape = CircleShape)
                 )
                 Text(
-                    text = listOfNotNull(warmupError, inputError).joinToString(" · "),
+                    text = listOfNotNull(warmupError, inputError)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · "),
                     color = UmbraColors.AccentDanger,
                     fontSize = 11.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
     }
 
     if (showModelStatusDialog) {
-        var modelStatus by remember { mutableStateOf(viewModel.externalModelManager.getStatus()) }
+        val modelStatus by viewModel.externalModelStatus.collectAsState()
         ModelStatusDialog(
             status = modelStatus,
             onDismiss = { showModelStatusDialog = false },
-            onClearCustom = {
-                viewModel.clearCustomHmerModel()
-                modelStatus = viewModel.externalModelManager.getStatus()
-            },
-            onImportCustom = { mUri, vUri ->
-                viewModel.importCustomHmerModel(mUri, vUri)
-                modelStatus = viewModel.externalModelManager.getStatus()
-            }
+            onClearCustom = { viewModel.clearCustomHmerModel() },
+            onImportCustom = { mUri, vUri -> viewModel.importCustomHmerModel(mUri, vUri) }
         )
     }
 
@@ -946,6 +1022,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     viewModel.createNewPage(newPageTitle)
+                    selectedBlockId = null
                     showNewPageDialog = false
                 }) { Text("Create") }
             },
@@ -992,13 +1069,14 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
     }
 
     if (showCalibrationDialog) {
+        val customPrototypes by viewModel.customPrototypes.collectAsState()
         HandwritingCalibrationDialog(
             onDismiss = { showCalibrationDialog = false },
             onSavePrototype = { label, latex, strokes ->
                 viewModel.addCustomPrototype(label, latex, strokes)
                 Toast.makeText(context, "Calibrated prototype '$label' saved offline", Toast.LENGTH_SHORT).show()
             },
-            customPrototypes = viewModel.getCustomPrototypes(),
+            customPrototypes = customPrototypes,
             onDeletePrototype = { proto ->
                 viewModel.removeCustomPrototype(proto)
             }
@@ -1018,13 +1096,16 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
             },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     com.axioloom.app.domain.templates.WorkspaceTemplates.ALL_TEMPLATES.forEach { tmpl ->
                         Card(
                             onClick = {
                                 viewModel.loadTemplate(tmpl)
+                                selectedBlockId = null
                                 showTemplateDialog = false
                                 Toast.makeText(context, "Loaded template: ${tmpl.title}", Toast.LENGTH_SHORT).show()
                             },
@@ -1230,8 +1311,10 @@ private fun EngineeringWorkbenchPanel(
                             )
                         }
                         WorkbenchTab.STEPS -> {
+                            val resolvedTarget = workspace.blocks.firstOrNull { it.id == selectedBlockId }
+                                ?: workspace.blocks.firstOrNull { it.intent != null }
                             StepsTabContent(
-                                selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId },
+                                selectedBlock = resolvedTarget,
                                 steps = derivationSteps,
                                 isLoading = isDerivationLoading
                             )
@@ -1252,7 +1335,13 @@ private fun EngineeringWorkbenchPanel(
                                         }
                                     }
                                     PlotSubTab.ODE -> {
-                                        OdeSimulationCard(onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            OdeSimulationCard(onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
+                                        }
                                     }
                                 }
                             }
@@ -1282,6 +1371,7 @@ fun UmbraToolTab(
     Box(
         modifier = modifier
             .fillMaxHeight()
+            .width(IntrinsicSize.Max)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center
@@ -1545,8 +1635,7 @@ private fun InspectorTabContent(
                 // Parameter Slider Scrubbing for variable assignments
                 val assignment = selectedBlock.intent as? MathIntent.Assignment
                 val scalarVal = if (assignment != null) {
-                    fastNumericOverrides[selectedBlock.id]?.numericValue
-                        ?: graph.blocks[selectedBlock.id]?.result?.expression?.toDoubleOrNull()
+                    graph.blocks[selectedBlock.id]?.result?.expression?.toDoubleOrNull()
                         ?: (assignment.rhs as? MathExpr.Number)?.value?.toDoubleOrNull()
                 } else null
 
@@ -1598,7 +1687,7 @@ private fun InspectorTabContent(
                             SymbolicTransform.TOGETHER -> "Together"
                             SymbolicTransform.TRIG_EXPAND -> "TrigExpand"
                             SymbolicTransform.TRIG_REDUCE -> "TrigReduce"
-                            SymbolicTransform.TAYLOR_SERIES -> "Series (O^5)"
+                            SymbolicTransform.TAYLOR_SERIES -> "Taylor (deg 5)"
                         }
                         FilterChip(
                             selected = selectedBlock.transform == xform,
@@ -1689,7 +1778,10 @@ private fun InspectorTabContent(
                             }
                             if (block.candidateSolveVars.size > 1) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(top = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1753,9 +1845,17 @@ private fun ManualLatexDialog(
             TextButton(onClick = {
                 if (latex.isBlank()) {
                     error = "LaTeX cannot be empty"
+                } else if (latex.length > 4096) {
+                    error = "LaTeX exceeds 4096 character limit"
+                } else if ('\u0000' in latex) {
+                    error = "LaTeX contains invalid null character"
                 } else {
-                    val accepted = onSubmit(latex)
-                    if (!accepted) error = "Rejected: block revision changed"
+                    try {
+                        val accepted = onSubmit(latex)
+                        if (!accepted) error = "Rejected: block revision changed"
+                    } catch (e: IllegalArgumentException) {
+                        error = e.message ?: "Invalid LaTeX input"
+                    }
                 }
             }) { Text("Submit") }
         },
@@ -1854,7 +1954,11 @@ private fun HandwritingCalibrationDialog(
         onDismissRequest = onDismiss,
         title = { Text("Calibrate Handwriting Symbol", color = UmbraColors.AccentAmber) },
         text = {
-            Column(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text(
                     "Draw a canonical exemplar for this symbol. It will be stored offline in user_symbol_prototypes.json and used as high-priority DTW prototype.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1904,7 +2008,7 @@ private fun HandwritingCalibrationDialog(
                         onValueChange = {
                             val prevLabel = symbolLabel
                             symbolLabel = it
-                            if (symbolLatex == prevLabel || symbolLatex == prevLabel.dropLast(1) || symbolLatex.isEmpty()) symbolLatex = it
+                            if (symbolLatex == prevLabel) symbolLatex = it
                         },
                         label = { Text("Label") },
                         modifier = Modifier.weight(1f),
@@ -1932,29 +2036,38 @@ private fun HandwritingCalibrationDialog(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        activeStroke.clear()
-                                        activeStroke.add(offset)
-                                    },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        activeStroke.add(change.position)
-                                    },
-                                    onDragEnd = {
-                                        if (activeStroke.isNotEmpty()) {
-                                            currentStrokes.add(activeStroke.toList())
-                                            activeStroke.clear()
+                                awaitEachGesture {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    activeStroke.clear()
+                                    activeStroke.add(down.position)
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            break
                                         }
-                                    },
-                                    onDragCancel = {
+                                        if (change.position != activeStroke.lastOrNull()) {
+                                            activeStroke.add(change.position)
+                                        }
+                                        change.consume()
+                                    }
+                                    if (activeStroke.isNotEmpty()) {
+                                        currentStrokes.add(activeStroke.toList())
                                         activeStroke.clear()
                                     }
-                                )
+                                }
                             }
                     ) {
                         for (stroke in currentStrokes) {
-                            if (stroke.size >= 2) {
+                            if (stroke.size == 1) {
+                                drawCircle(
+                                    color = UmbraColors.AccentAmber,
+                                    radius = 2.5f,
+                                    center = stroke[0]
+                                )
+                            } else if (stroke.size >= 2) {
                                 for (i in 1 until stroke.size) {
                                     drawLine(
                                         color = UmbraColors.AccentAmber,
@@ -1966,7 +2079,13 @@ private fun HandwritingCalibrationDialog(
                                 }
                             }
                         }
-                        if (activeStroke.size >= 2) {
+                        if (activeStroke.size == 1) {
+                            drawCircle(
+                                color = UmbraColors.AccentAmberDim,
+                                radius = 2.5f,
+                                center = activeStroke[0]
+                            )
+                        } else if (activeStroke.size >= 2) {
                             for (i in 1 until activeStroke.size) {
                                 drawLine(
                                     color = UmbraColors.AccentAmberDim,
@@ -1999,12 +2118,12 @@ private fun HandwritingCalibrationDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (currentStrokes.isNotEmpty() && symbolLabel.isNotBlank()) {
+                    if (currentStrokes.isNotEmpty() && symbolLabel.isNotBlank() && symbolLatex.isNotBlank()) {
                         onSavePrototype(symbolLabel.trim(), symbolLatex.trim(), currentStrokes.toList())
                         onDismiss()
                     }
                 },
-                enabled = currentStrokes.isNotEmpty() && symbolLabel.isNotBlank()
+                enabled = currentStrokes.isNotEmpty() && symbolLabel.isNotBlank() && symbolLatex.isNotBlank()
             ) {
                 Text("Save Prototype", color = UmbraColors.AccentAmber)
             }

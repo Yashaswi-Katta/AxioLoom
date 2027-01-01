@@ -43,111 +43,136 @@ object PdfExporter {
         try {
             val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, 1).create()
             val page = document.startPage(pageInfo)
-            val canvas = page.canvas
+            try {
+                val canvas = page.canvas
 
-            val bgColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(18, 20, 23) else Color.WHITE
-            val strokeColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.WHITE else Color.rgb(25, 29, 34)
-            val resultColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(255, 179, 0) else Color.rgb(13, 71, 161)
-            val headerColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(244, 245, 247) else Color.rgb(33, 37, 41)
-            val subheaderColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(173, 181, 189) else Color.rgb(108, 117, 125)
+                val bgColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(18, 20, 23) else Color.WHITE
+                val strokeColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.WHITE else Color.rgb(25, 29, 34)
+                val resultColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(255, 179, 0) else Color.rgb(13, 71, 161)
+                val headerColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(244, 245, 247) else Color.rgb(33, 37, 41)
+                val subheaderColor = if (theme == PdfTheme.DARK_ENGINEERING) Color.rgb(173, 181, 189) else Color.rgb(108, 117, 125)
 
-            // Fill page background
-            canvas.drawColor(bgColor)
+                // Fill page background
+                canvas.drawColor(bgColor)
 
-            // Draw Header
-            val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = headerColor
-                textSize = 20f
-                isFakeBoldText = true
-            }
-            canvas.drawText(title, MARGIN_PT, MARGIN_PT + 16f, headerPaint)
-
-            val subheaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = subheaderColor
-                textSize = 10f
-            }
-            canvas.drawText("AxioLoom Offline Engineering Notebook", MARGIN_PT, MARGIN_PT + 32f, subheaderPaint)
-
-            val sortedBlocks = MarkdownExporter.sortByReadingOrder(state.blocks)
-
-            if (sortedBlocks.isNotEmpty()) {
-                // Compute total workspace bounding box
-                val totalBounds = sortedBlocks.drop(1).fold(sortedBlocks.first().bounds) { acc, b ->
-                    acc.unionBounds(b.bounds)
+                // Draw Header (ellipsized to page width)
+                val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = headerColor
+                    textSize = 20f
+                    isFakeBoldText = true
                 }
+                val maxTitleW = A4_WIDTH_PT - 2f * MARGIN_PT
+                val fittedTitle = if (headerPaint.measureText(title) > maxTitleW) {
+                    val count = headerPaint.breakText(title, true, maxTitleW - headerPaint.measureText("..."), null)
+                    title.take(max(0, count)) + "..."
+                } else title
+                canvas.drawText(fittedTitle, MARGIN_PT, MARGIN_PT + 16f, headerPaint)
 
-                val availableWidth = (A4_WIDTH_PT - 2 * MARGIN_PT)
-                val availableHeight = (A4_HEIGHT_PT - MARGIN_PT - 60f - MARGIN_PT)
-
-                val scaleX = availableWidth / max(100f, totalBounds.width)
-                val scaleY = availableHeight / max(100f, totalBounds.height)
-                val scale = min(scaleX, scaleY).coerceIn(0.2f, 2.5f)
-
-                val offsetX = MARGIN_PT - totalBounds.left * scale
-                val offsetY = (MARGIN_PT + 50f) - totalBounds.top * scale
-
-                val saveCount = canvas.save()
-                canvas.translate(offsetX, offsetY)
-                canvas.scale(scale, scale)
-
-                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = strokeColor
-                    style = Paint.Style.STROKE
-                    strokeCap = Paint.Cap.ROUND
-                    strokeJoin = Paint.Join.ROUND
+                val subheaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = subheaderColor
+                    textSize = 10f
                 }
+                canvas.drawText("AxioLoom Offline Engineering Notebook", MARGIN_PT, MARGIN_PT + 32f, subheaderPaint)
 
-                for (block in sortedBlocks) {
-                    val bounds = block.bounds
+                val sortedBlocks = MarkdownExporter.sortByReadingOrder(state.blocks)
 
-                    if (block.displayMode == BlockDisplayMode.TYPESET && !block.recognizedLatex.isNullOrBlank()) {
-                        latexRenderer.drawAt(
-                            canvas = canvas,
-                            latex = block.recognizedLatex,
-                            left = bounds.left + 4f,
-                            centerY = (bounds.top + bounds.bottom) / 2f,
-                            targetHeight = (bounds.height * 0.85f).coerceIn(20f, 64f),
-                            color = strokeColor
-                        )
-                    } else {
-                        // Render handwritten vector strokes
-                        for (stroke in block.strokes) {
-                            strokePaint.strokeWidth = 3.5f
-                            val path = Path()
-                            val points = stroke.points
-                            if (points.isNotEmpty()) {
-                                path.moveTo(points.first().x, points.first().y)
-                                for (i in 1 until points.size) {
-                                    path.lineTo(points[i].x, points[i].y)
-                                }
-                                canvas.drawPath(path, strokePaint)
-                            }
+                if (sortedBlocks.isNotEmpty()) {
+                    // Include estimated result boxes so results are not clipped off the page
+                    var totalBounds = sortedBlocks.first().bounds
+                    for (b in sortedBlocks) {
+                        totalBounds = totalBounds.unionBounds(b.bounds)
+                        val res = (graph.blocks[b.id]?.result ?: b.result)?.latex
+                        if (!res.isNullOrBlank()) {
+                            val anchor = b.resultAnchorPoint
+                            val left = (anchor?.x ?: b.bounds.right) + 12f
+                            val estW = max(120f, res.length * 14f)
+                            val cy = anchor?.y ?: (b.bounds.top + b.bounds.bottom) / 2f
+                            val halfH = max(20f, b.medianStrokeHeight * 0.75f)
+                            totalBounds = totalBounds.unionBounds(
+                                androidx.compose.ui.geometry.Rect(left, cy - halfH, left + estW, cy + halfH)
+                            )
                         }
                     }
 
-                    // Render CAS Result
-                    val graphBlock = graph.blocks[block.id]
-                    val result = graphBlock?.result ?: block.result
-                    val resultLatex = result?.latex
-                    if (!resultLatex.isNullOrBlank()) {
-                        val anchor = block.resultAnchorPoint
-                        val left = (anchor?.x ?: bounds.right) + 12f
-                        val centerY = anchor?.y ?: (bounds.top + bounds.bottom) / 2f
-                        latexRenderer.drawAt(
-                            canvas = canvas,
-                            latex = "= $resultLatex",
-                            left = left,
-                            centerY = centerY,
-                            targetHeight = block.medianStrokeHeight.coerceAtLeast(24f),
-                            color = resultColor
-                        )
+                    val availableWidth = (A4_WIDTH_PT - 2 * MARGIN_PT)
+                    val availableHeight = (A4_HEIGHT_PT - MARGIN_PT - 60f - MARGIN_PT)
+
+                    val scaleX = availableWidth / max(100f, totalBounds.width)
+                    val scaleY = availableHeight / max(100f, totalBounds.height)
+                    val scale = min(scaleX, scaleY).coerceIn(0.05f, 2.5f)
+
+                    val offsetX = MARGIN_PT - totalBounds.left * scale
+                    val offsetY = (MARGIN_PT + 50f) - totalBounds.top * scale
+
+                    val saveCount = canvas.save()
+                    try {
+                        canvas.translate(offsetX, offsetY)
+                        canvas.scale(scale, scale)
+
+                        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = strokeColor
+                            style = Paint.Style.STROKE
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                        }
+
+                        for (block in sortedBlocks) {
+                            val bounds = block.bounds
+
+                            if (block.displayMode == BlockDisplayMode.TYPESET && !block.recognizedLatex.isNullOrBlank()) {
+                                latexRenderer.drawAt(
+                                    canvas = canvas,
+                                    latex = block.recognizedLatex,
+                                    left = bounds.left + 4f,
+                                    centerY = (bounds.top + bounds.bottom) / 2f,
+                                    targetHeight = (bounds.height * 0.85f).coerceIn(20f, 64f),
+                                    color = strokeColor
+                                )
+                            } else {
+                                // Render handwritten vector strokes
+                                for (stroke in block.strokes) {
+                                    strokePaint.strokeWidth = 3.5f
+                                    val points = stroke.points
+                                    if (points.size == 1) {
+                                        strokePaint.style = Paint.Style.FILL
+                                        canvas.drawCircle(points[0].x, points[0].y, 2f, strokePaint)
+                                        strokePaint.style = Paint.Style.STROKE
+                                    } else if (points.size > 1) {
+                                        val path = Path()
+                                        path.moveTo(points.first().x, points.first().y)
+                                        for (i in 1 until points.size) {
+                                            path.lineTo(points[i].x, points[i].y)
+                                        }
+                                        canvas.drawPath(path, strokePaint)
+                                    }
+                                }
+                            }
+
+                            // Render CAS Result
+                            val graphBlock = graph.blocks[block.id]
+                            val result = graphBlock?.result ?: block.result
+                            val resultLatex = result?.latex
+                            if (!resultLatex.isNullOrBlank()) {
+                                val anchor = block.resultAnchorPoint
+                                val left = (anchor?.x ?: bounds.right) + 12f
+                                val centerY = anchor?.y ?: (bounds.top + bounds.bottom) / 2f
+                                latexRenderer.drawAt(
+                                    canvas = canvas,
+                                    latex = "= $resultLatex",
+                                    left = left,
+                                    centerY = centerY,
+                                    targetHeight = block.medianStrokeHeight.coerceAtLeast(24f),
+                                    color = resultColor
+                                )
+                            }
+                        }
+                    } finally {
+                        canvas.restoreToCount(saveCount)
                     }
                 }
-
-                canvas.restoreToCount(saveCount)
+            } finally {
+                document.finishPage(page)
             }
-
-            document.finishPage(page)
             document.writeTo(outputStream)
         } finally {
             document.close()

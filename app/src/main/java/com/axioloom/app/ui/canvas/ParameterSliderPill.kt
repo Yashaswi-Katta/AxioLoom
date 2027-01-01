@@ -62,29 +62,32 @@ fun ParameterSliderPill(
 ) {
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
-    // Determine initial default bounds based on v0
-    val defaultMin = remember(variableName, initialValue) {
-        if (initialValue == 0.0) -10.0f
-        else min(-abs(initialValue).toFloat() * 2f, (initialValue * 0.1).toFloat())
+    // Determine initial default bounds based on v0 (keyed by variableName so live scrub echoes don't rescale/cancel Play)
+    val safeInitial = remember(variableName) {
+        if (initialValue.isFinite() && initialValue.toFloat().isFinite()) initialValue.toFloat() else 0f
     }
-    val defaultMax = remember(variableName, initialValue) {
-        if (initialValue == 0.0) 10.0f
-        else max(abs(initialValue).toFloat() * 2f, (initialValue * 2.0).toFloat())
+    val defaultMin = remember(variableName) {
+        val raw = if (safeInitial == 0f) -10f else min(-abs(safeInitial) * 2f, safeInitial * 0.1f)
+        if (raw.isFinite()) raw else -10f
+    }
+    val defaultMax = remember(variableName) {
+        val raw = if (safeInitial == 0f) 10f else max(abs(safeInitial) * 2f, safeInitial * 2f)
+        if (raw.isFinite() && raw > defaultMin) raw else max(defaultMin + 20f, 10f)
     }
 
-    var rangeMin by remember(variableName, defaultMin) {
-        val minVal = if (initialValue.toFloat() < defaultMin) initialValue.toFloat() * 1.5f else defaultMin
-        mutableFloatStateOf(minVal)
+    var rangeMin by remember(variableName) {
+        val minVal = if (safeInitial < defaultMin) safeInitial * 1.5f else defaultMin
+        mutableFloatStateOf(if (minVal.isFinite()) minVal else -10f)
     }
-    var rangeMax by remember(variableName, defaultMax) {
-        val maxVal = if (initialValue.toFloat() > defaultMax) initialValue.toFloat() * 1.5f else defaultMax
-        mutableFloatStateOf(maxVal)
+    var rangeMax by remember(variableName) {
+        val maxVal = if (safeInitial > defaultMax) safeInitial * 1.5f else defaultMax
+        mutableFloatStateOf(if (maxVal.isFinite() && maxVal > rangeMin) maxVal else rangeMin + 20f)
     }
-    var sliderValue by remember(variableName, initialValue) {
-        mutableFloatStateOf(initialValue.toFloat().coerceIn(rangeMin, rangeMax))
+    var sliderValue by remember(variableName) {
+        mutableFloatStateOf(safeInitial.coerceIn(rangeMin, rangeMax))
     }
     var isPlaying by remember(variableName) { mutableStateOf(false) }
-    var hasModified by remember(variableName, initialValue) { mutableStateOf(false) }
+    var hasModified by remember(variableName) { mutableStateOf(false) }
 
     androidx.compose.runtime.DisposableEffect(variableName) {
         onDispose {

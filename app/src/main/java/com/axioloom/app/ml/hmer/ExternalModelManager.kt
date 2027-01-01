@@ -22,38 +22,39 @@ data class ExternalModelStatus(
  */
 class ExternalModelManager(private val context: Context) {
 
+    private val lock = Any()
     private val customDir = File(context.filesDir, "custom_hmer").apply { mkdirs() }
     val customModelFile = File(customDir, "custom_hmer.onnx")
     val customEncoderFile = File(customDir, "custom_encoder.onnx")
     val customDecoderFile = File(customDir, "custom_decoder.onnx")
     val customVocabFile = File(customDir, "custom_vocab.txt")
 
-    fun hasCustomModel(): Boolean {
+    fun hasCustomModel(): Boolean = synchronized(lock) {
         val hasVocab = customVocabFile.exists() && customVocabFile.length() > 0
         val hasSingle = customModelFile.exists() && customModelFile.length() > 0
         val hasEncDec = customEncoderFile.exists() && customEncoderFile.length() > 0 &&
                         customDecoderFile.exists() && customDecoderFile.length() > 0
-        return hasVocab && (hasSingle || hasEncDec)
+        hasVocab && (hasSingle || hasEncDec)
     }
 
-    fun isEncoderDecoder(): Boolean {
-        return customEncoderFile.exists() && customEncoderFile.length() > 0 &&
-               customDecoderFile.exists() && customDecoderFile.length() > 0
+    fun isEncoderDecoder(): Boolean = synchronized(lock) {
+        customEncoderFile.exists() && customEncoderFile.length() > 0 &&
+            customDecoderFile.exists() && customDecoderFile.length() > 0
     }
 
-    fun getStatus(): ExternalModelStatus {
+    fun getStatus(): ExternalModelStatus = synchronized(lock) {
         val hasCustom = hasCustomModel()
         val vocabCount = if (hasCustom) {
             runCatching { customVocabFile.readLines().size }.getOrDefault(0)
         } else 0
 
-        val modelPath = when {
+        val modelPath = if (!hasCustom) null else when {
             isEncoderDecoder() -> "${customEncoderFile.name} + ${customDecoderFile.name}"
             customModelFile.exists() -> customModelFile.absolutePath
             else -> null
         }
 
-        return ExternalModelStatus(
+        ExternalModelStatus(
             hasCustomModel = hasCustom,
             activeSource = if (hasCustom) ActiveModelSource.CUSTOM else ActiveModelSource.BUNDLED,
             customModelPath = modelPath,
@@ -61,9 +62,11 @@ class ExternalModelManager(private val context: Context) {
         )
     }
 
-    fun importCustomModel(modelInput: InputStream, vocabInput: InputStream): Result<ExternalModelStatus> {
-        return runCatching {
-            val stagingDir = File(customDir, "staging_${System.currentTimeMillis()}").apply { mkdirs() }
+    fun importCustomModel(modelInput: InputStream, vocabInput: InputStream): Result<ExternalModelStatus> = synchronized(lock) {
+        runCatching {
+            val tag = java.util.UUID.randomUUID().toString()
+            val stagingDir = File(customDir, "staging_$tag")
+            check(stagingDir.mkdirs() || stagingDir.exists()) { "Failed to create staging directory" }
             val tempModel = File(stagingDir, "model.onnx")
             val tempVocab = File(stagingDir, "vocab.txt")
 
@@ -75,20 +78,26 @@ class ExternalModelManager(private val context: Context) {
                 val parsedVocab = HmerVocabulary.fromLines(tempVocab.readLines())
                 require(parsedVocab.size >= 10) { "Vocabulary must contain at least 10 tokens, found ${parsedVocab.size}" }
 
-                val backupDir = File(customDir, "backup_${System.currentTimeMillis()}").apply { mkdirs() }
+                val backupDir = File(customDir, "backup_$tag")
+                check(backupDir.mkdirs() || backupDir.exists()) { "Failed to create backup directory" }
+                val committed = mutableListOf<File>()
                 try {
-                    if (customModelFile.exists()) customModelFile.renameTo(File(backupDir, customModelFile.name))
-                    if (customEncoderFile.exists()) customEncoderFile.renameTo(File(backupDir, customEncoderFile.name))
-                    if (customDecoderFile.exists()) customDecoderFile.renameTo(File(backupDir, customDecoderFile.name))
-                    if (customVocabFile.exists()) customVocabFile.renameTo(File(backupDir, customVocabFile.name))
+                    for (existing in listOf(customModelFile, customEncoderFile, customDecoderFile, customVocabFile)) {
+                        if (existing.exists()) {
+                            check(existing.renameTo(File(backupDir, existing.name))) { "Failed to back up ${existing.name}" }
+                        }
+                    }
 
                     check(tempModel.renameTo(customModelFile)) { "Failed to commit custom ONNX model file" }
+                    committed += customModelFile
                     check(tempVocab.renameTo(customVocabFile)) { "Failed to commit custom vocabulary file" }
+                    committed += customVocabFile
 
                     backupDir.deleteRecursively()
                 } catch (t: Throwable) {
-                    backupDir.listFiles()?.forEach { it.renameTo(File(customDir, it.name)) }
-                    backupDir.deleteRecursively()
+                    committed.forEach { runCatching { it.delete() } }
+                    val allRestored = backupDir.listFiles()?.all { it.renameTo(File(customDir, it.name)) } ?: true
+                    if (allRestored) backupDir.deleteRecursively()
                     throw t
                 }
             } finally {
@@ -103,9 +112,11 @@ class ExternalModelManager(private val context: Context) {
         encoderInput: InputStream,
         decoderInput: InputStream,
         vocabInput: InputStream
-    ): Result<ExternalModelStatus> {
-        return runCatching {
-            val stagingDir = File(customDir, "staging_${System.currentTimeMillis()}").apply { mkdirs() }
+    ): Result<ExternalModelStatus> = synchronized(lock) {
+        runCatching {
+            val tag = java.util.UUID.randomUUID().toString()
+            val stagingDir = File(customDir, "staging_$tag")
+            check(stagingDir.mkdirs() || stagingDir.exists()) { "Failed to create staging directory" }
             val tempEnc = File(stagingDir, "enc.onnx")
             val tempDec = File(stagingDir, "dec.onnx")
             val tempVocab = File(stagingDir, "vocab.txt")
@@ -119,21 +130,28 @@ class ExternalModelManager(private val context: Context) {
                 val parsedVocab = HmerVocabulary.fromLines(tempVocab.readLines())
                 require(parsedVocab.size >= 10) { "Vocabulary must contain at least 10 tokens, found ${parsedVocab.size}" }
 
-                val backupDir = File(customDir, "backup_${System.currentTimeMillis()}").apply { mkdirs() }
+                val backupDir = File(customDir, "backup_$tag")
+                check(backupDir.mkdirs() || backupDir.exists()) { "Failed to create backup directory" }
+                val committed = mutableListOf<File>()
                 try {
-                    if (customModelFile.exists()) customModelFile.renameTo(File(backupDir, customModelFile.name))
-                    if (customEncoderFile.exists()) customEncoderFile.renameTo(File(backupDir, customEncoderFile.name))
-                    if (customDecoderFile.exists()) customDecoderFile.renameTo(File(backupDir, customDecoderFile.name))
-                    if (customVocabFile.exists()) customVocabFile.renameTo(File(backupDir, customVocabFile.name))
+                    for (existing in listOf(customModelFile, customEncoderFile, customDecoderFile, customVocabFile)) {
+                        if (existing.exists()) {
+                            check(existing.renameTo(File(backupDir, existing.name))) { "Failed to back up ${existing.name}" }
+                        }
+                    }
 
                     check(tempEnc.renameTo(customEncoderFile)) { "Failed to commit custom encoder file" }
+                    committed += customEncoderFile
                     check(tempDec.renameTo(customDecoderFile)) { "Failed to commit custom decoder file" }
+                    committed += customDecoderFile
                     check(tempVocab.renameTo(customVocabFile)) { "Failed to commit custom vocabulary file" }
+                    committed += customVocabFile
 
                     backupDir.deleteRecursively()
                 } catch (t: Throwable) {
-                    backupDir.listFiles()?.forEach { it.renameTo(File(customDir, it.name)) }
-                    backupDir.deleteRecursively()
+                    committed.forEach { runCatching { it.delete() } }
+                    val allRestored = backupDir.listFiles()?.all { it.renameTo(File(customDir, it.name)) } ?: true
+                    if (allRestored) backupDir.deleteRecursively()
                     throw t
                 }
             } finally {
@@ -144,16 +162,22 @@ class ExternalModelManager(private val context: Context) {
         }
     }
 
-    fun getValidCustomModelFile(): File? = if (customModelFile.exists() && customModelFile.length() > 0) customModelFile else null
+    fun getValidCustomModelFile(): File? = synchronized(lock) {
+        if (customModelFile.exists() && customModelFile.length() > 0) customModelFile else null
+    }
 
-    fun getValidCustomVocabFile(): File? = if (customVocabFile.exists() && customVocabFile.length() > 0) customVocabFile else null
+    fun getValidCustomVocabFile(): File? = synchronized(lock) {
+        if (customVocabFile.exists() && customVocabFile.length() > 0) customVocabFile else null
+    }
 
-    fun clearCustomModel(): Boolean {
+    fun clearCustomModel(): Boolean = synchronized(lock) {
         var success = true
         if (customModelFile.exists()) success = success && customModelFile.delete()
         if (customEncoderFile.exists()) success = success && customEncoderFile.delete()
         if (customDecoderFile.exists()) success = success && customDecoderFile.delete()
         if (customVocabFile.exists()) success = success && customVocabFile.delete()
-        return success
+        customDir.listFiles()?.filter { it.isDirectory && (it.name.startsWith("staging_") || it.name.startsWith("backup_")) }
+            ?.forEach { it.deleteRecursively() }
+        success
     }
 }

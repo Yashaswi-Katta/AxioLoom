@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** Recognition provenance is explicit so a manual test result is never mistaken for model output. */
@@ -51,9 +52,13 @@ class HmerRecognitionCoordinator(
 
     fun registerTicket(ticket: BlockRevision) {
         synchronized(monitor) {
-            if (!closed) {
-                latestTickets[ticket.blockId] = ticket
+            if (closed) return
+            val existing = latestTickets[ticket.blockId]
+            if (existing != null && ticket.revision < existing.revision) return
+            if (existing != ticket) {
+                jobs.remove(ticket.blockId)?.cancel()
             }
+            latestTickets[ticket.blockId] = ticket
         }
     }
 
@@ -63,9 +68,12 @@ class HmerRecognitionCoordinator(
         val ticket = block.ticket
         synchronized(monitor) {
             if (closed) return
+            val existing = latestTickets[block.id]
+            if (existing != null && ticket.revision < existing.revision) return
             latestTickets[block.id] = ticket
             jobs.remove(block.id)?.cancel()
-            jobs[block.id] = scope.launch(Dispatchers.Default) {
+            lateinit var launched: Job
+            launched = scope.launch(Dispatchers.Default) {
                 delay(debounceMillis)
                 val outcome = try {
                     val t0 = System.nanoTime()
@@ -77,6 +85,7 @@ class HmerRecognitionCoordinator(
                     val inferenceMs = (System.nanoTime() - t1) / 1_000_000.0
                     onTiming?.invoke(rasterMs, inferenceMs)
 
+                    coroutineContext.ensureActive()
                     when (inference) {
                         is HmerInferenceResult.Recognized -> {
                             if (inference.latex.isBlank()) {
@@ -138,13 +147,15 @@ class HmerRecognitionCoordinator(
                         "Could not rasterize or recognize block: ${failure.message ?: failure.javaClass.simpleName}"
                     )
                 }
+                val selfJob = coroutineContext[Job]
                 val isCurrent = synchronized(monitor) {
-                    val current = !closed && latestTickets[block.id] == ticket
+                    val current = !closed && selfJob?.isActive == true && jobs[block.id] === selfJob && latestTickets[block.id] == ticket
                     if (current) jobs.remove(block.id)
                     current
                 }
                 if (isCurrent) onResult(ticket, outcome)
             }
+            jobs[block.id] = launched
         }
     }
 

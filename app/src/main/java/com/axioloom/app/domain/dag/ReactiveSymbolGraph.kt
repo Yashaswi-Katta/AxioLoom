@@ -26,7 +26,8 @@ data class ReactiveGraphSnapshot(
     val symbolOwners: Map<SymbolKey, List<UUID>> = emptyMap(),
     /** For each block, the unique definition blocks whose symbols it references. */
     val dependencies: Map<UUID, Set<UUID>> = emptyMap(),
-    val cyclicBlocks: Set<UUID> = emptySet()
+    val cyclicBlocks: Set<UUID> = emptySet(),
+    val globalConstants: Map<String, MathExpr> = emptyMap()
 ) {
     fun toBindingSnapshot(): BindingSnapshot {
         val values = mutableMapOf<String, MathExpr>()
@@ -64,23 +65,38 @@ class ReactiveSymbolGraph(
         intent: MathIntent,
         transform: SymbolicTransform = transforms[blockId] ?: SymbolicTransform.AUTO
     ): ReactiveGraphSnapshot = mutex.withLock {
-        transforms[blockId] = transform
-        val oldIntents = intents.toMap()
-        val oldOwners = owners
-        val oldDependencies = dependencies
-        val changedKeys = setOfNotNull(oldIntents[blockId]?.definedSymbol, intent.definedSymbol)
-        intents[blockId] = intent
-        rebuildGraph()
-        val seeds = changedRoots(oldIntents, oldOwners, changedKeys, setOf(blockId))
-        recompute(oldIntents, oldDependencies, seeds)
+        val snapIntents = LinkedHashMap(intents)
+        val snapTransforms = LinkedHashMap(transforms)
+        val snapOwners = owners
+        val snapDeps = dependencies
+        try {
+            transforms[blockId] = transform
+            val oldIntents = intents.toMap()
+            val oldOwners = owners
+            val oldDependencies = dependencies
+            val changedKeys = setOfNotNull(oldIntents[blockId]?.definedSymbol, intent.definedSymbol)
+            intents[blockId] = intent
+            rebuildGraph()
+            val seeds = changedRoots(oldIntents, oldOwners, changedKeys, setOf(blockId))
+            recompute(oldIntents, oldDependencies, seeds)
+        } catch (cancelled: CancellationException) {
+            intents = snapIntents; transforms = snapTransforms; owners = snapOwners; dependencies = snapDeps
+            throw cancelled
+        }
     }
 
     suspend fun setTransform(blockId: UUID, transform: SymbolicTransform): ReactiveGraphSnapshot = mutex.withLock {
-        if (transforms[blockId] == transform) return@withLock mutableSnapshot.value
-        transforms[blockId] = transform
-        val oldIntents = intents.toMap()
-        val oldDependencies = dependencies
-        recompute(oldIntents, oldDependencies, setOf(blockId))
+        if (blockId !in intents || transforms[blockId] == transform) return@withLock mutableSnapshot.value
+        val snapTransforms = LinkedHashMap(transforms)
+        try {
+            transforms[blockId] = transform
+            val oldIntents = intents.toMap()
+            val oldDependencies = dependencies
+            recompute(oldIntents, oldDependencies, setOf(blockId))
+        } catch (cancelled: CancellationException) {
+            transforms = snapTransforms
+            throw cancelled
+        }
     }
 
     suspend fun upsert(intent: MathIntent): UUID {
@@ -91,35 +107,73 @@ class ReactiveSymbolGraph(
 
     suspend fun remove(blockId: UUID): ReactiveGraphSnapshot = mutex.withLock {
         if (blockId !in intents) return@withLock mutableSnapshot.value
-        transforms.remove(blockId)
-        val oldIntents = intents.toMap()
-        val oldOwners = owners
-        val oldDependencies = dependencies
-        val changedKeys = setOfNotNull(oldIntents[blockId]?.definedSymbol)
-        intents.remove(blockId)
-        rebuildGraph()
-        val seeds = changedRoots(oldIntents, oldOwners, changedKeys, setOf(blockId))
-        recompute(oldIntents, oldDependencies, seeds)
+        val snapIntents = LinkedHashMap(intents)
+        val snapTransforms = LinkedHashMap(transforms)
+        val snapOwners = owners
+        val snapDeps = dependencies
+        try {
+            transforms.remove(blockId)
+            val oldIntents = intents.toMap()
+            val oldOwners = owners
+            val oldDependencies = dependencies
+            val changedKeys = setOfNotNull(oldIntents[blockId]?.definedSymbol)
+            intents.remove(blockId)
+            rebuildGraph()
+            val seeds = changedRoots(oldIntents, oldOwners, changedKeys, setOf(blockId))
+            recompute(oldIntents, oldDependencies, seeds)
+        } catch (cancelled: CancellationException) {
+            intents = snapIntents; transforms = snapTransforms; owners = snapOwners; dependencies = snapDeps
+            throw cancelled
+        }
     }
 
     suspend fun setMode(newMode: CasMode): ReactiveGraphSnapshot = mutex.withLock {
         if (mode == newMode) return@withLock mutableSnapshot.value
-        mode = newMode
-        val oldIntents = intents.toMap()
-        val oldDependencies = dependencies
-        rebuildGraph()
-        recompute(oldIntents, oldDependencies, intents.keys.toSet())
+        val snapMode = mode
+        val snapOwners = owners
+        val snapDeps = dependencies
+        try {
+            mode = newMode
+            val oldIntents = intents.toMap()
+            val oldDependencies = dependencies
+            rebuildGraph()
+            recompute(oldIntents, oldDependencies, intents.keys.toSet())
+        } catch (cancelled: CancellationException) {
+            mode = snapMode; owners = snapOwners; dependencies = snapDeps
+            throw cancelled
+        }
     }
 
     suspend fun setGlobalConstants(constants: Map<String, MathExpr>): ReactiveGraphSnapshot = mutex.withLock {
-        globalConstants = constants
-        val oldIntents = intents.toMap()
-        val oldDependencies = dependencies
-        recompute(oldIntents, oldDependencies, intents.keys.toSet())
+        val snapConstants = globalConstants
+        try {
+            globalConstants = constants.toMap()
+            val oldIntents = intents.toMap()
+            val oldDependencies = dependencies
+            recompute(oldIntents, oldDependencies, intents.keys.toSet())
+        } catch (cancelled: CancellationException) {
+            globalConstants = snapConstants
+            throw cancelled
+        }
     }
 
     fun getBindingsForBlock(blockId: UUID): BindingSnapshot {
-        return makeBindings(blockId, mutableSnapshot.value.blocks)
+        val snap = mutableSnapshot.value
+        val values = linkedMapOf<String, MathExpr>()
+        values.putAll(snap.globalConstants)
+        val functions = linkedMapOf<String, MathIntent.FunctionDef>()
+        snap.symbolOwners.forEach { (key, ids) ->
+            if (ids.size != 1) return@forEach
+            val ownerId = ids.single()
+            val ownerState = snap.blocks[ownerId] ?: return@forEach
+            if (ownerId == blockId || ownerState.status is BlockStatus.Error) return@forEach
+            when (val definition = ownerState.intent) {
+                is MathIntent.Assignment -> values[key.name] = definition.rhs
+                is MathIntent.FunctionDef -> functions[key.name] = definition
+                else -> Unit
+            }
+        }
+        return BindingSnapshot(values, functions)
     }
 
     private fun changedRoots(
@@ -174,7 +228,9 @@ class ReactiveSymbolGraph(
         }
         cycleNodes.forEach { directErrors[it] = "Circular variable dependency" }
         directErrors.forEach { (id, message) ->
-            if (id in activeIds) blocks[id] = blocks.getValue(id).copy(status = BlockStatus.Error(message), result = null)
+            if (id in activeIds) blocks[id] = blocks.getValue(id).copy(
+                status = BlockStatus.Error(message), result = null, transform = transforms[id] ?: SymbolicTransform.AUTO
+            )
         }
 
         val evaluable = intents.keys - directErrors.keys
@@ -185,7 +241,7 @@ class ReactiveSymbolGraph(
             if (failedDependency != null) {
                 val depSymbol = intents[failedDependency]?.definedSymbol?.displayName ?: "upstream block"
                 blocks[id] = blocks.getValue(id).copy(
-                    status = BlockStatus.Error("Dependency '$depSymbol' is invalid"), result = null
+                    status = BlockStatus.Error("Dependency '$depSymbol' is invalid"), result = null, transform = transforms[id] ?: SymbolicTransform.AUTO
                 )
                 continue
             }
@@ -208,7 +264,8 @@ class ReactiveSymbolGraph(
             blocks = blocks.toMap(),
             symbolOwners = owners,
             dependencies = dependencies,
-            cyclicBlocks = cycleNodes
+            cyclicBlocks = cycleNodes,
+            globalConstants = globalConstants
         )
         return mutableSnapshot.value
     }
@@ -231,25 +288,45 @@ class ReactiveSymbolGraph(
     }
 
     private fun findCycleMembers(outgoing: Map<UUID, Set<UUID>>, ids: Set<UUID>): Set<UUID> {
-        val colour = mutableMapOf<UUID, Int>() // 0=unvisited, 1=visiting, 2=visited
-        val stack = mutableListOf<UUID>()
+        var index = 0
+        val indices = mutableMapOf<UUID, Int>()
+        val lowlink = mutableMapOf<UUID, Int>()
+        val onStack = mutableSetOf<UUID>()
+        val stack = ArrayDeque<UUID>()
         val cycles = linkedSetOf<UUID>()
-        fun visit(id: UUID) {
-            colour[id] = 1
-            stack += id
-            outgoing[id].orEmpty().sortedBy(UUID::toString).forEach { next ->
-                when (colour[next] ?: 0) {
-                    0 -> visit(next)
-                    1 -> {
-                        val start = stack.indexOf(next)
-                        if (start >= 0) cycles += stack.subList(start, stack.size)
-                    }
+
+        fun strongConnect(v: UUID) {
+            indices[v] = index
+            lowlink[v] = index
+            index++
+            stack.addLast(v)
+            onStack.add(v)
+
+            outgoing[v].orEmpty().sortedBy(UUID::toString).forEach { w ->
+                if (w !in ids) return@forEach
+                if (w !in indices) {
+                    strongConnect(w)
+                    lowlink[v] = minOf(lowlink.getValue(v), lowlink.getValue(w))
+                } else if (w in onStack) {
+                    lowlink[v] = minOf(lowlink.getValue(v), indices.getValue(w))
                 }
             }
-            stack.removeAt(stack.lastIndex)
-            colour[id] = 2
+
+            if (lowlink.getValue(v) == indices.getValue(v)) {
+                val scc = mutableListOf<UUID>()
+                while (true) {
+                    val w = stack.removeLast()
+                    onStack.remove(w)
+                    scc += w
+                    if (w == v) break
+                }
+                if (scc.size > 1 || (scc.size == 1 && v in outgoing[v].orEmpty())) {
+                    cycles += scc
+                }
+            }
         }
-        ids.sortedBy(UUID::toString).forEach { if ((colour[it] ?: 0) == 0) visit(it) }
+
+        ids.sortedBy(UUID::toString).forEach { if (it !in indices) strongConnect(it) }
         return cycles
     }
 

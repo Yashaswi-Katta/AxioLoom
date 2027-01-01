@@ -126,13 +126,15 @@ private class InkInputLayout(
         )
     }.getOrNull()
 
-    private val isNativeInkAvailable: Boolean get() = inkView != null && brush != null
+    @Volatile private var nativeInkAttached = false
+    private val isNativeInkAvailable: Boolean get() = nativeInkAttached && inkView != null && brush != null
 
     // Pure Canvas fallback paths in case native Jetpack Ink is unsupported on host hardware
     private val fallbackPoints = mutableListOf<InkPoint>()
     private val fallbackPath = android.graphics.Path()
     private var fallbackStrokeStartTime = 0L
     private var eraserScreenPos: Offset? = null
+    private var downScreenPos: Offset? = null
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean = true
@@ -140,27 +142,41 @@ private class InkInputLayout(
             val pointer = event.actionIndex.coerceIn(0, event.pointerCount - 1)
             val screenPos = Offset(event.getX(pointer), event.getY(pointer))
             val worldPos = viewport.screenToWorld(screenPos)
+            cancelActiveAndFallbackStrokes(event)
+            suppressCurrentGesture = true
             onDoubleTapWorld(screenPos, worldPos)
             return true
         }
         override fun onLongPress(event: MotionEvent) {
-            if (activeStrokes.isNotEmpty() || fallbackPoints.isNotEmpty()) {
+            val pointer = event.actionIndex.coerceIn(0, event.pointerCount - 1)
+            val toolType = event.getToolType(pointer)
+            if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) return
+            val pos = Offset(event.getX(pointer), event.getY(pointer))
+            val down = downScreenPos
+            if (down != null && hypot((pos.x - down.x).toDouble(), (pos.y - down.y).toDouble()) > 24.0) {
                 return
             }
-            val pointer = event.actionIndex.coerceIn(0, event.pointerCount - 1)
-            if (event.getToolType(pointer) != MotionEvent.TOOL_TYPE_STYLUS &&
-                event.getToolType(pointer) != MotionEvent.TOOL_TYPE_ERASER
-            ) {
-                inkView?.let { v ->
-                    activeStrokes.values.forEach { v.cancelStroke(it, event) }
-                }
-                activeStrokes.clear()
-                fingerStrokePointers.clear()
-                suppressCurrentGesture = true
-                onLongPressWorld(viewport.screenToWorld(Offset(event.getX(pointer), event.getY(pointer))))
-            }
+            cancelActiveAndFallbackStrokes(event)
+            suppressCurrentGesture = true
+            onLongPressWorld(viewport.screenToWorld(pos))
         }
     })
+
+    private fun cancelActiveAndFallbackStrokes(event: MotionEvent?) {
+        inkView?.let { v ->
+            if (event != null) {
+                activeStrokes.values.forEach { strokeId ->
+                    runCatching { v.cancelStroke(strokeId, event) }
+                }
+            }
+        }
+        activeStrokes.clear()
+        fingerStrokePointers.clear()
+        previousFingerPositions.clear()
+        fallbackPoints.clear()
+        fallbackPath.reset()
+        invalidate()
+    }
 
     private val finishedListener = object : InProgressStrokesFinishedListener {
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
@@ -179,8 +195,11 @@ private class InkInputLayout(
             runCatching {
                 addView(v, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
                 v.addFinishedStrokesListener(finishedListener)
+                v.motionEventToViewTransform = android.graphics.Matrix()
+                nativeInkAttached = true
                 updateViewport(viewport)
             }.onFailure { error ->
+                nativeInkAttached = false
                 Log.w("WetInkOverlay", "InProgressStrokesView attachment failed, using fallback canvas", error)
             }
         } else {
@@ -194,9 +213,14 @@ private class InkInputLayout(
         translation: Offset = next.translation
     ) {
         viewport = next
+        if (toolMode != CanvasToolMode.ERASER) {
+            eraserScreenPos = null
+        }
         inkView?.let { v ->
             runCatching {
-                v.motionEventToViewTransform = viewport.screenToWorldMatrix()
+                // inkView directly overlays InkInputLayout: motionEvent -> view transform is IDENTITY.
+                // World mapping is supplied per-stroke via motionEventToWorldTransform.
+                v.motionEventToViewTransform = android.graphics.Matrix()
             }
         }
         postInvalidateOnAnimation()
@@ -220,22 +244,26 @@ private class InkInputLayout(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val save = canvas.save()
-        canvas.concat(viewport.worldToScreenMatrix())
+        // Native InProgressStrokesView renders wet ink in its own view/front-buffer coords; do NOT concat viewport here
         runCatching { super.dispatchDraw(canvas) }
 
         if (!fallbackPath.isEmpty) {
-            val paint = android.graphics.Paint().apply {
-                color = android.graphics.Color.WHITE
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 3.5f
-                strokeCap = android.graphics.Paint.Cap.ROUND
-                strokeJoin = android.graphics.Paint.Join.ROUND
-                isAntiAlias = true
+            val save = canvas.save()
+            try {
+                canvas.concat(viewport.worldToScreenMatrix())
+                val paint = android.graphics.Paint().apply {
+                    color = android.graphics.Color.WHITE
+                    style = android.graphics.Paint.Style.STROKE
+                    strokeWidth = 3.5f
+                    strokeCap = android.graphics.Paint.Cap.ROUND
+                    strokeJoin = android.graphics.Paint.Join.ROUND
+                    isAntiAlias = true
+                }
+                canvas.drawPath(fallbackPath, paint)
+            } finally {
+                canvas.restoreToCount(save)
             }
-            canvas.drawPath(fallbackPath, paint)
         }
-        canvas.restoreToCount(save)
 
         hoverScreenPos?.let { pos ->
             val paint = android.graphics.Paint().apply {
@@ -274,6 +302,8 @@ private class InkInputLayout(
             val worldPos = viewport.screenToWorld(screenPos)
             val radius = 24f / viewport.scale
             eraserScreenPos = screenPos
+            cancelActiveAndFallbackStrokes(event)
+            suppressCurrentGesture = true
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                     onEraseAt?.invoke(worldPos, radius)
@@ -281,17 +311,27 @@ private class InkInputLayout(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     eraserScreenPos = null
+                    suppressCurrentGesture = false
                     invalidate()
                 }
             }
-            if (activeStrokes.isNotEmpty()) {
-                inkView?.let { v -> activeStrokes.values.forEach { v.cancelStroke(it, event) } }
-                activeStrokes.clear()
-            }
             return true
+        }
+        if (toolMode != CanvasToolMode.ERASER && eraserScreenPos != null) {
+            eraserScreenPos = null
+            invalidate()
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            downScreenPos = Offset(event.x, event.y)
+        } else if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            downScreenPos = null
         }
         // Mode 1: Pan / Select Tool
         if (toolMode == CanvasToolMode.PAN_SELECT) {
+            if (activeStrokes.isNotEmpty() || fallbackPoints.isNotEmpty()) {
+                cancelActiveAndFallbackStrokes(event)
+            }
+            runCatching { gestureDetector.onTouchEvent(event) }
             val screenPos = Offset(event.x, event.y)
             val worldPos = viewport.screenToWorld(screenPos)
             when (event.actionMasked) {
@@ -324,9 +364,6 @@ private class InkInputLayout(
                         val deltaScreen = screenPos - lastPanScreen!!
                         viewport.panBy(deltaScreen)
                         lastPanScreen = screenPos
-                        inkView?.let { v ->
-                            runCatching { v.motionEventToViewTransform = viewport.screenToWorldMatrix() }
-                        }
                         invalidate()
                     }
                 }
@@ -346,14 +383,18 @@ private class InkInputLayout(
             eraserScreenPos = screenPos
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                    onEraseAt?.invoke(worldPos, radius)
-                    val hit = blocks.firstOrNull { b ->
-                        val bounds = b.bounds
-                        worldPos.x in (bounds.left - 16f)..(bounds.right + 16f) &&
-                            worldPos.y in (bounds.top - 16f)..(bounds.bottom + 16f)
-                    }
-                    if (hit != null && (onEraseAt == null || hit.strokes.all { !it.hasNativeStroke })) {
-                        onDeleteBlock(hit.id)
+                    val eraseHandler = onEraseAt
+                    if (eraseHandler != null) {
+                        eraseHandler(worldPos, radius)
+                    } else {
+                        val hit = blocks.firstOrNull { b ->
+                            val bounds = b.bounds
+                            worldPos.x in (bounds.left - 16f)..(bounds.right + 16f) &&
+                                worldPos.y in (bounds.top - 16f)..(bounds.bottom + 16f)
+                        }
+                        if (hit != null) {
+                            onDeleteBlock(hit.id)
+                        }
                     }
                     invalidate()
                 }
@@ -362,9 +403,8 @@ private class InkInputLayout(
                     invalidate()
                 }
             }
-            if (activeStrokes.isNotEmpty()) {
-                inkView?.let { v -> activeStrokes.values.forEach { v.cancelStroke(it, event) } }
-                activeStrokes.clear()
+            if (activeStrokes.isNotEmpty() || fallbackPoints.isNotEmpty()) {
+                cancelActiveAndFallbackStrokes(event)
             }
             return true
         }
@@ -441,17 +481,28 @@ private class InkInputLayout(
                 suppressCurrentGesture = false
                 val index = event.actionIndex
                 val pointerId = event.getPointerId(index)
+                val toWorld = viewport.screenToWorldMatrix()
                 if (isStylus(event, index) || isMouseOrGeneric(event, index)) {
                     previousFingerPositions.clear()
                     runCatching { requestUnbufferedDispatch(event) }
                     runCatching {
-                        activeStrokes[pointerId] = nativeView.startStroke(event, pointerId, nativeBrush)
+                        activeStrokes[pointerId] = nativeView.startStroke(
+                            event = event,
+                            pointerId = pointerId,
+                            brush = nativeBrush,
+                            motionEventToWorldTransform = toWorld
+                        )
                     }
                 } else if (isFinger(event, index)) {
                     previousFingerPositions.clear()
                     runCatching { requestUnbufferedDispatch(event) }
                     runCatching {
-                        activeStrokes[pointerId] = nativeView.startStroke(event, pointerId, nativeBrush)
+                        activeStrokes[pointerId] = nativeView.startStroke(
+                            event = event,
+                            pointerId = pointerId,
+                            brush = nativeBrush,
+                            motionEventToWorldTransform = toWorld
+                        )
                         fingerStrokePointers.add(pointerId)
                     }
                 }
@@ -463,7 +514,12 @@ private class InkInputLayout(
                     previousFingerPositions.clear()
                     runCatching { requestUnbufferedDispatch(event) }
                     runCatching {
-                        activeStrokes[pointerId] = nativeView.startStroke(event, pointerId, nativeBrush)
+                        activeStrokes[pointerId] = nativeView.startStroke(
+                            event = event,
+                            pointerId = pointerId,
+                            brush = nativeBrush,
+                            motionEventToWorldTransform = viewport.screenToWorldMatrix()
+                        )
                     }
                 } else if (isFinger(event, index)) {
                     fingerStrokePointers.forEach { activeFingerPointerId ->
@@ -474,7 +530,9 @@ private class InkInputLayout(
                     }
                     fingerStrokePointers.clear()
                     previousFingerPositions.clear()
-                    updateFingerPositions(event)
+                    if (activeStrokes.isEmpty()) {
+                        updateFingerPositions(event)
+                    }
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -559,9 +617,6 @@ private class InkInputLayout(
         }
         previousFingerPositions.clear()
         previousFingerPositions.putAll(current)
-        inkView?.let { v ->
-            runCatching { v.motionEventToViewTransform = viewport.screenToWorldMatrix() }
-        }
         invalidate()
     }
 

@@ -97,6 +97,7 @@ object OdeNumericalSimulator {
     ): OdeTrajectory {
         val n = initialState.size
         require(n > 0) { "Initial state must not be empty" }
+        require(variableNames.size == n) { "variableNames size must match initialState size" }
         require(tMax > t0) { "tMax must be greater than t0" }
         var t = t0
         var y = initialState.clone()
@@ -172,13 +173,14 @@ object OdeNumericalSimulator {
                 continue
             }
             if (err <= 1.0 || h <= 1e-12) {
+                if (t + h == t) break
                 // Accept step
                 t += h
                 y = yNext
                 k1 = k7 // FSAL property: reuse k7 as k1 for next step
                 timePoints.add(t)
                 states.add(y.clone())
-                h *= factor
+                h = max(1e-12, h * factor)
             } else {
                 // Reject step and retry with smaller h
                 h *= factor
@@ -214,6 +216,7 @@ object OdeNumericalSimulator {
     }
 
     fun nonLinearPendulum(lengthM: Double = 1.0, damping: Double = 0.1, theta0: Double = 1.2, omega0: Double = 0.0, tMax: Double = 15.0): OdeTrajectory {
+        require(lengthM > 0.0) { "Pendulum length must be positive" }
         val g = 9.80665
         return integrate(
             f = { _, s -> doubleArrayOf(s[1], -(g / lengthM) * sin(s[0]) - damping * s[1]) },

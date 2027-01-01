@@ -248,14 +248,21 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
             val bVert = if (s1Vert) b1 else b2
             val bHoriz = if (s1Vert) b2 else b1
             if ((s1Vert && s2Horiz) || (s1Horiz && s2Vert)) {
-                val centerDistX = abs(b1.center.x - b2.center.x)
-                val centerDistY = abs(b1.center.y - b2.center.y)
-                val maxDim = max(max(w1, h1), max(w2, h2))
-                if (centerDistX <= maxDim * 0.45f && centerDistY <= maxDim * 0.45f || anySegmentsIntersect(s1, s2)) {
-                    if (bHoriz.center.y < bVert.top + bVert.height * 0.42f) {
-                        return ClassificationMatch("t", "t", 0.005f)
+                val sHoriz = if (s1Vert) s2 else s1
+                val sVert = if (s1Vert) s1 else s2
+                val hStartEndRatio = hypot(sHoriz.last().x - sHoriz.first().x, sHoriz.last().y - sHoriz.first().y) / max(1f, arcLengthOf(sHoriz))
+                val vStartEndRatio = hypot(sVert.last().x - sVert.first().x, sVert.last().y - sVert.first().y) / max(1f, arcLengthOf(sVert))
+                // Only match '+' or 't' if both strokes are reasonably straight (rejects L-shaped '4' stroke)
+                if (hStartEndRatio >= 0.78f && vStartEndRatio >= 0.78f) {
+                    val centerDistX = abs(b1.center.x - b2.center.x)
+                    val centerDistY = abs(b1.center.y - b2.center.y)
+                    val maxDim = max(max(w1, h1), max(w2, h2))
+                    if ((centerDistX <= maxDim * 0.45f && centerDistY <= maxDim * 0.45f) || anySegmentsIntersect(s1, s2)) {
+                        if (bHoriz.center.y < bVert.top + bVert.height * 0.42f) {
+                            return ClassificationMatch("t", "t", 0.005f)
+                        }
+                        return ClassificationMatch("+", "+", 0.001f)
                     }
-                    return ClassificationMatch("+", "+", 0.001f)
                 }
             }
 
@@ -271,14 +278,13 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 }
             }
 
-            // 3. Multiplication Cross (\times) vs Variable 'x': two crossing diagonal strokes
+            // 3. Multiplication Cross (\times) vs Variable 'x': two crossing diagonal strokes (signed dx!)
             if (anySegmentsIntersect(s1, s2)) {
                 val dx1 = s1.last().x - s1.first().x; val dy1 = s1.last().y - s1.first().y
                 val dx2 = s2.last().x - s2.first().x; val dy2 = s2.last().y - s2.first().y
-                val slope1 = dy1 / (abs(dx1) + 1e-4f)
-                val slope2 = dy2 / (abs(dx2) + 1e-4f)
-                if ((slope1 > 0.15f && slope2 < -0.15f) || (slope1 < -0.15f && slope2 > 0.15f)) {
-                    val b1 = boundsOf(s1); val b2 = boundsOf(s2)
+                val isDiag1 = abs(dx1) > 1e-4f && abs(dy1 / dx1) in 0.15f..6.0f
+                val isDiag2 = abs(dx2) > 1e-4f && abs(dy2 / dx2) in 0.15f..6.0f
+                if (isDiag1 && isDiag2 && ((dy1 / dx1) * (dy2 / dx2) < 0f)) {
                     val totalW = max(b1.right, b2.right) - min(b1.left, b2.left)
                     val totalH = max(b1.bottom, b2.bottom) - min(b1.top, b2.top)
                     val aspect = totalH / (totalW + 1e-4f)
@@ -290,13 +296,15 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 }
             }
 
-            // 4. Differential 'd' (2-stroke: circular bowl on left, tall vertical ascender on right)
-            val s1IsBowl = w1 in (h1 * 0.5f)..(h1 * 1.6f) && min(w1, h1) >= 8f
-            val s2IsBowl = w2 in (h2 * 0.5f)..(h2 * 1.6f) && min(w2, h2) >= 8f
-            if (s1IsBowl && s2Vert && b2.center.x > b1.center.x && b2.top <= b1.top + 4f && b1.bottom <= b2.bottom + 12f) {
+            // 4. Differential 'd' (2-stroke: closed/curved bowl on left touching tall vertical ascender on right)
+            val s1Closed = hypot(s1.last().x - s1.first().x, s1.last().y - s1.first().y) < max(w1, h1) * 0.55f && arcLengthOf(s1) > max(w1, h1) * 1.6f
+            val s2Closed = hypot(s2.last().x - s2.first().x, s2.last().y - s2.first().y) < max(w2, h2) * 0.55f && arcLengthOf(s2) > max(w2, h2) * 1.6f
+            val s1IsBowl = s1Closed && w1 in (h1 * 0.5f)..(h1 * 1.6f) && min(w1, h1) >= 8f
+            val s2IsBowl = s2Closed && w2 in (h2 * 0.5f)..(h2 * 1.6f) && min(w2, h2) >= 8f
+            if (s1IsBowl && s2Vert && b2.center.x > b1.center.x && b2.left <= b1.right + 10f && b2.top <= b1.top + 4f && b1.bottom <= b2.bottom + 12f) {
                 return ClassificationMatch("d", "d", 0.005f)
             }
-            if (s2IsBowl && s1Vert && b1.center.x > b2.center.x && b1.top <= b2.top + 4f && b2.bottom <= b1.bottom + 12f) {
+            if (s2IsBowl && s1Vert && b1.center.x > b2.center.x && b1.left <= b2.right + 10f && b1.top <= b2.top + 4f && b2.bottom <= b1.bottom + 12f) {
                 return ClassificationMatch("d", "d", 0.005f)
             }
         } else if (count == 1) {
@@ -323,9 +331,9 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 return ClassificationMatch("1", "1", 0.001f)
             }
 
-            // Zero (0): closed loop with balanced aspect ratio
+            // Zero (0): non-self-intersecting closed loop (excludes figure-8)
             if (startEndDist < max(w, h) * 0.35f && arcLen >= max(w, h) * 2.1f && min(w, h) >= 12f) {
-                if (w / max(h, 1e-4f) in 0.40f..2.4f) {
+                if (w / max(h, 1e-4f) in 0.40f..2.4f && !isSelfIntersecting(s)) {
                     return ClassificationMatch("0", "0", 0.01f)
                 }
             }
@@ -383,6 +391,36 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
         return (0.6f * dtwScore) + (0.4f * eucScore)
     }
 
+    private fun isSelfIntersecting(pts: List<Offset>): Boolean {
+        if (pts.size < 4) return false
+        for (i in 0 until pts.size - 3) {
+            for (j in i + 2 until pts.size - 1) {
+                if (i == 0 && j == pts.size - 2) continue
+                if (segmentsIntersect(pts[i], pts[i + 1], pts[j], pts[j + 1])) return true
+            }
+        }
+        return false
+    }
+
+    private fun buildStrokeVariations(validStrokes: List<List<Offset>>): List<List<List<Offset>>> {
+        val variations = mutableListOf<List<List<Offset>>>()
+        variations.add(validStrokes)
+        if (validStrokes.size == 2) {
+            val s0 = validStrokes[0]; val s1 = validStrokes[1]
+            val s0r = s0.reversed(); val s1r = s1.reversed()
+            variations.add(listOf(s1, s0))
+            variations.add(listOf(s0r, s1))
+            variations.add(listOf(s0, s1r))
+            variations.add(listOf(s0r, s1r))
+            variations.add(listOf(s1r, s0))
+            variations.add(listOf(s1, s0r))
+            variations.add(listOf(s1r, s0r))
+        } else if (validStrokes.size == 1) {
+            variations.add(listOf(validStrokes[0].reversed()))
+        }
+        return variations
+    }
+
     /**
      * Classifies a list of stroke polylines against known prototypes.
      * Evaluates geometric signatures first, then all 8 permutations for multi-stroke inputs.
@@ -394,19 +432,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
         // Prioritize custom prototypes if DTW distance < 0.12f
         val customProtos = prototypes.filter { it.isCustom && it.strokeCount == validStrokes.size }
         if (customProtos.isNotEmpty()) {
-            val strokeCount = validStrokes.size
-            val variations = mutableListOf<List<List<Offset>>>()
-            variations.add(validStrokes)
-            if (strokeCount == 2) {
-                val s0 = validStrokes[0]; val s1 = validStrokes[1]
-                variations.add(listOf(s1, s0))
-                variations.add(listOf(s0.reversed(), s1))
-                variations.add(listOf(s0, s1.reversed()))
-                variations.add(listOf(s0.reversed(), s1.reversed()))
-            } else if (strokeCount == 1) {
-                variations.add(listOf(validStrokes[0].reversed()))
-            }
-            val processedVariations = variations.map { processStrokes(it) }
+            val processedVariations = buildStrokeVariations(validStrokes).map { processStrokes(it) }
             val customMatches = mutableListOf<ClassificationMatch>()
             for (proto in customProtos) {
                 var bestScore = Float.POSITIVE_INFINITY
@@ -437,24 +463,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
         }
 
         val strokeCount = validStrokes.size
-
-        val variations = mutableListOf<List<List<Offset>>>()
-        variations.add(validStrokes)
-        if (strokeCount == 2) {
-            val s0 = validStrokes[0]; val s1 = validStrokes[1]
-            val s0r = s0.reversed(); val s1r = s1.reversed()
-            variations.add(listOf(s1, s0))
-            variations.add(listOf(s0r, s1))
-            variations.add(listOf(s0, s1r))
-            variations.add(listOf(s0r, s1r))
-            variations.add(listOf(s1r, s0))
-            variations.add(listOf(s1, s0r))
-            variations.add(listOf(s1r, s0r))
-        } else if (strokeCount == 1) {
-            variations.add(listOf(validStrokes[0].reversed()))
-        }
-
-        val processedVariations = variations.map { processStrokes(it) }
+        val processedVariations = buildStrokeVariations(validStrokes).map { processStrokes(it) }
         val matches = mutableListOf<ClassificationMatch>()
 
         for (proto in prototypes) {
@@ -489,46 +498,49 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
     fun recognizeExpression(timedStrokes: List<TimedStroke>): ExpressionRecognitionResult? {
         if (timedStrokes.isEmpty()) return null
 
-        // Detect horizontal fraction bars
+        // Detect horizontal fraction bars (try widest candidate bars first)
         if (timedStrokes.size >= 3) {
-            val potentialBar = timedStrokes.firstOrNull { stroke ->
+            val candidateBars = timedStrokes.filter { stroke ->
                 val b = stroke.bounds
                 val pts = stroke.points.map { it.offset }
+                if (pts.size < 2) return@filter false
                 val dx = abs(pts.last().x - pts.first().x)
                 val dy = abs(pts.last().y - pts.first().y)
                 val isHorizontalBar = b.width >= 24f && b.width / max(b.height, 1f) >= 2.5f && dy < dx * 0.35f
-                if (!isHorizontalBar) return@firstOrNull false
-                // A fraction bar never intersects another stroke (unlike the horizontal bar of '+')
-                val intersectsOther = timedStrokes.any { other ->
+                if (!isHorizontalBar) return@filter false
+                timedStrokes.none { other ->
                     other != stroke && anySegmentsIntersect(pts, other.points.map { it.offset })
                 }
-                !intersectsOther
-            }
-            if (potentialBar != null) {
-                val barBounds = potentialBar.bounds
+            }.sortedByDescending { it.bounds.width }
+
+            for (bar in candidateBars) {
+                val barBounds = bar.bounds
                 val barCenterY = barBounds.center.y
-                val otherStrokes = timedStrokes.filter { it != potentialBar }
+                val otherStrokes = timedStrokes.filter { it != bar }
 
                 val numStrokes = otherStrokes.filter {
                     it.bounds.bottom <= barCenterY + 4f &&
-                    it.bounds.right >= barBounds.left - 10f &&
-                    it.bounds.left <= barBounds.right + 10f
+                        it.bounds.right >= barBounds.left - 10f &&
+                        it.bounds.left <= barBounds.right + 10f
                 }
                 val denStrokes = otherStrokes.filter {
                     it.bounds.top >= barCenterY - 4f &&
-                    it.bounds.right >= barBounds.left - 10f &&
-                    it.bounds.left <= barBounds.right + 10f
+                        it.bounds.right >= barBounds.left - 10f &&
+                        it.bounds.left <= barBounds.right + 10f
                 }
-
+                val numIds = numStrokes.mapTo(HashSet()) { it.id }
+                val denIds = denStrokes.mapTo(HashSet()) { it.id }
                 if (numStrokes.isNotEmpty() && denStrokes.isNotEmpty() &&
-                    (numStrokes.size + denStrokes.size + 1 == timedStrokes.size)) {
+                    numIds.none { it in denIds } &&
+                    numStrokes.size + denStrokes.size + 1 == timedStrokes.size
+                ) {
                     val numRec = recognizeExpression(numStrokes)
                     val denRec = recognizeExpression(denStrokes)
                     if (numRec != null && denRec != null) {
                         val fracLatex = "\\frac{${numRec.latex}}{${denRec.latex}}"
                         val alts = mutableListOf<String>()
-                        alts.addAll(numRec.alternatives)
-                        alts.addAll(denRec.alternatives)
+                        numRec.alternatives.forEach { alts.add("\\frac{$it}{${denRec.latex}}") }
+                        denRec.alternatives.forEach { alts.add("\\frac{${numRec.latex}}{$it}") }
                         return ExpressionRecognitionResult(fracLatex, alts.distinct().take(4))
                     }
                 }
@@ -600,7 +612,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                     val isElevated = cur.bounds.center.y < prev.bounds.top + prev.bounds.height * 0.40f &&
                             cur.bounds.left >= prev.bounds.right - prev.bounds.width * 0.25f
 
-                    if (isElevated) {
+                    if (isElevated && !sb.endsWith("}")) {
                         sb.append("^{").append(cur.latex).append("}")
                         idx++
                         continue
@@ -653,7 +665,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
             var placed = false
 
             for (cluster in clusters) {
-                if (cluster.size >= 3) continue
+                if (cluster.size >= 6) continue
 
                 val cLeft = cluster.minOf { it.bounds.left }
                 val cRight = cluster.maxOf { it.bounds.right }
@@ -738,11 +750,13 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
         strokePolylines: List<List<Offset>>,
         saveToFile: Boolean = true
     ) = synchronized(lock) {
-        val points = processStrokes(strokePolylines)
+        val valid = strokePolylines.filter { it.isNotEmpty() }
+        if (valid.isEmpty()) return
+        val points = processStrokes(valid)
         val proto = SymbolPrototype(
             label = label,
             latex = latex,
-            strokeCount = strokePolylines.size,
+            strokeCount = valid.size,
             points = points,
             isCustom = true
         )
@@ -767,6 +781,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
             if (!file.exists()) return
             val text = file.readText()
             val array = JSONArray(text)
+            val loaded = mutableListOf<SymbolPrototype>()
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val label = obj.getString("label")
@@ -778,16 +793,20 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                     val ptObj = ptsArray.getJSONObject(j)
                     points.add(NormalizedPoint(ptObj.getDouble("x").toFloat(), ptObj.getDouble("y").toFloat()))
                 }
-                prototypes.add(
-                    0,
-                    SymbolPrototype(
-                        label = label,
-                        latex = latex,
-                        strokeCount = strokeCount,
-                        points = points,
-                        isCustom = true
+                if (points.isNotEmpty()) {
+                    loaded.add(
+                        SymbolPrototype(
+                            label = label,
+                            latex = latex,
+                            strokeCount = strokeCount,
+                            points = points,
+                            isCustom = true
+                        )
                     )
-                )
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                prototypes.addAll(0, loaded)
             }
         } catch (_: Exception) {
             // Ignore load failures in restricted test environments
@@ -814,7 +833,13 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 array.put(obj)
             }
             val file = File(ctx.filesDir, PROTOTYPES_FILE_NAME)
-            file.writeText(array.toString(2))
+            val tmp = File(ctx.filesDir, "$PROTOTYPES_FILE_NAME.tmp")
+            try {
+                tmp.writeText(array.toString(2))
+                if (!tmp.renameTo(file)) tmp.copyTo(file, overwrite = true)
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
         } catch (_: Exception) {
             // Ignore write failures in restricted environments
         }

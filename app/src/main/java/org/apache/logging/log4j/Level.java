@@ -62,9 +62,13 @@ public final class Level implements Serializable, Comparable<Level> {
         return name;
     }
 
+    private Object readResolve() {
+        return toLevel(name, this);
+    }
+
     public static Level toLevel(String s, Level defaultLevel) {
         if (s == null) return defaultLevel;
-        String upper = s.toUpperCase().trim();
+        String upper = s.toUpperCase(java.util.Locale.ROOT).trim();
         switch (upper) {
             case "OFF": return OFF;
             case "FATAL": return FATAL;
@@ -83,6 +87,9 @@ public final class Level implements Serializable, Comparable<Level> {
     }
 
     public static Level valueOf(String s) {
-        return toLevel(s, DEBUG);
+        if (s == null) throw new IllegalArgumentException("Level name must not be null");
+        Level resolved = toLevel(s, null);
+        if (resolved == null) throw new IllegalArgumentException("Unknown Level: " + s);
+        return resolved;
     }
 }

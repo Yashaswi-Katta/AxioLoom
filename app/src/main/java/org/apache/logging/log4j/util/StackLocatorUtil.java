@@ -19,6 +19,7 @@ public final class StackLocatorUtil {
     }
 
     public static Class<?> getCallerClass(final Class<?> anchor) {
+        if (anchor == null) return null;
         try {
             StackTraceElement[] stack = Thread.currentThread().getStackTrace();
             boolean foundAnchor = false;
@@ -36,6 +37,7 @@ public final class StackLocatorUtil {
     }
 
     public static Class<?> getCallerClass(final String fqcn) {
+        if (fqcn == null) return null;
         try {
             StackTraceElement[] stack = Thread.currentThread().getStackTrace();
             boolean found = false;

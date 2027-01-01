@@ -61,8 +61,9 @@ class SpatialStructureSynthesizer(
      */
     fun classifyBracket(stroke: TimedStroke, medianHeight: Float): ClassifiedBracket? {
         val bounds = stroke.bounds
-        val h = bounds.height
-        val w = bounds.width
+        val cBounds = stroke.centerlineBounds
+        val h = cBounds.height
+        val w = cBounds.width
         val refH = max(medianHeight, 20f)
 
         // Must be tall relative to median character height
@@ -71,36 +72,31 @@ class SpatialStructureSynthesizer(
         val points = stroke.points
         if (points.size < 2) return null
 
+        val aspect = w / h
+
+        // 1. Straight vertical determinant bar: | (check BEFORE concave brackets so brush thickness doesn't misclassify)
+        if (aspect <= 0.22f) {
+            return ClassifiedBracket(stroke, BracketKind.DETERMINANT_BAR, bounds)
+        }
+
         val first = points.first().offset
         val last = points.last().offset
         val mid = points[points.size / 2].offset
 
-        val aspect = w / h
-
-        // 1. Left Bracket [ or ( or { (concave right, opening to the right)
-        val endpointsOnRight = (first.x >= bounds.left + 0.25f * w) && (last.x >= bounds.left + 0.25f * w)
-        val middleOnLeft = mid.x <= bounds.left + 0.55f * w
+        // 2. Left Bracket [ or ( (concave right, opening to the right)
+        val endpointsOnRight = (first.x >= cBounds.left + 0.25f * w) && (last.x >= cBounds.left + 0.25f * w)
+        val middleOnLeft = mid.x <= cBounds.left + 0.55f * w
 
         if (endpointsOnRight && middleOnLeft && w >= 6f) {
-            // Check if curly brace { (midpoint cusping left)
-            return if (aspect > 0.35f && points.size >= 5) {
-                ClassifiedBracket(stroke, BracketKind.LEFT_BRACE, bounds)
-            } else {
-                ClassifiedBracket(stroke, BracketKind.LEFT_BRACKET, bounds)
-            }
+            return ClassifiedBracket(stroke, BracketKind.LEFT_BRACKET, bounds)
         }
 
-        // 2. Right Bracket ] or ) (concave left, opening to the left)
-        val endpointsOnLeft = (first.x <= bounds.right - 0.25f * w) && (last.x <= bounds.right - 0.25f * w)
-        val middleOnRight = mid.x >= bounds.right - 0.55f * w
+        // 3. Right Bracket ] or ) (concave left, opening to the left)
+        val endpointsOnLeft = (first.x <= cBounds.right - 0.25f * w) && (last.x <= cBounds.right - 0.25f * w)
+        val middleOnRight = mid.x >= cBounds.right - 0.55f * w
 
         if (endpointsOnLeft && middleOnRight && w >= 6f) {
             return ClassifiedBracket(stroke, BracketKind.RIGHT_BRACKET, bounds)
-        }
-
-        // 3. Straight vertical determinant bar: |
-        if (aspect <= 0.22f) {
-            return ClassifiedBracket(stroke, BracketKind.DETERMINANT_BAR, bounds)
         }
 
         return null
@@ -125,6 +121,7 @@ class SpatialStructureSynthesizer(
             it.kind == BracketKind.RIGHT_BRACKET || it.kind == BracketKind.DETERMINANT_BAR
         }
 
+        val candidatePairs = mutableListOf<Pair<ClassifiedBracket, ClassifiedBracket>>()
         for (left in leftBrackets) {
             for (right in rightBrackets) {
                 if (left.stroke.id == right.stroke.id) continue
@@ -132,57 +129,68 @@ class SpatialStructureSynthesizer(
                 val leftIsDet = left.kind == BracketKind.DETERMINANT_BAR
                 val rightIsDet = right.kind == BracketKind.DETERMINANT_BAR
                 if (leftIsDet != rightIsDet) continue
-
-                // Check vertical alignment overlap
                 val topMax = max(left.bounds.top, right.bounds.top)
                 val botMin = min(left.bounds.bottom, right.bounds.bottom)
                 val overlapH = botMin - topMax
                 val minH = min(left.bounds.height, right.bounds.height)
                 if (overlapH < 0.5f * minH) continue
+                candidatePairs += left to right
+            }
+        }
+        candidatePairs.sortBy { (l, r) -> r.bounds.left - l.bounds.right }
 
-                // Interior bounding box
-                val interiorLeft = left.bounds.right - 4f
-                val interiorRight = right.bounds.left + 4f
-                val interiorTop = min(left.bounds.top, right.bounds.top) - 10f
-                val interiorBottom = max(left.bounds.bottom, right.bounds.bottom) + 10f
+        for ((left, right) in candidatePairs) {
+            val enclosesSameKind = brackets.any { b ->
+                b.stroke.id != left.stroke.id && b.stroke.id != right.stroke.id &&
+                    (b.kind == left.kind || b.kind == right.kind) &&
+                    b.bounds.center.x > left.bounds.right && b.bounds.center.x < right.bounds.left &&
+                    min(b.bounds.bottom, max(left.bounds.bottom, right.bounds.bottom)) -
+                    max(b.bounds.top, min(left.bounds.top, right.bounds.top)) > 0.5f * b.bounds.height
+            }
+            if (enclosesSameKind) continue
 
-                // Find interior cells
-                val insideCells = cellClusters.filter { cell ->
-                    val cx = (cell.bounds.left + cell.bounds.right) / 2f
-                    val cy = (cell.bounds.top + cell.bounds.bottom) / 2f
-                    cx in interiorLeft..interiorRight && cy in interiorTop..interiorBottom
-                }
+            // Interior bounding box
+            val interiorLeft = left.bounds.right - 4f
+            val interiorRight = right.bounds.left + 4f
+            val interiorTop = min(left.bounds.top, right.bounds.top) - 10f
+            val interiorBottom = max(left.bounds.bottom, right.bounds.bottom) + 10f
 
-                if (insideCells.size >= 2) {
-                    val grid = alignGrid(insideCells, medianHeight)
-                    if (grid.isNotEmpty() && grid.all { it.isNotEmpty() }) {
-                        val isDet = left.kind == BracketKind.DETERMINANT_BAR && right.kind == BracketKind.DETERMINANT_BAR
-                        val env = if (isDet) "vmatrix" else "bmatrix"
+            // Find interior cells
+            val insideCells = cellClusters.filter { cell ->
+                val cx = (cell.bounds.left + cell.bounds.right) / 2f
+                val cy = (cell.bounds.top + cell.bounds.bottom) / 2f
+                cx in interiorLeft..interiorRight && cy in interiorTop..interiorBottom
+            }
 
-                        val rowStrings = grid.map { row ->
-                            row.joinToString(" & ") { it.latex }
-                        }
-                        val latex = "\\begin{$env} ${rowStrings.joinToString(" \\\\ ")} \\end{$env}"
+            if (insideCells.size >= 2) {
+                val grid = alignGrid(insideCells, medianHeight)
+                if (grid.isNotEmpty() && grid.all { it.isNotEmpty() }) {
+                    val isDet = left.kind == BracketKind.DETERMINANT_BAR && right.kind == BracketKind.DETERMINANT_BAR
+                    val env = if (isDet) "vmatrix" else "bmatrix"
 
-                        val combinedBounds = Rect(
-                            left.bounds.left,
-                            min(left.bounds.top, right.bounds.top),
-                            right.bounds.right,
-                            max(left.bounds.bottom, right.bounds.bottom)
-                        )
-
-                        val usedIds = mutableSetOf(left.stroke.id, right.stroke.id)
-                        insideCells.forEach { usedIds.addAll(it.strokeIds) }
-
-                        return SynthesizedMatrix(
-                            latex = latex,
-                            rowCount = grid.size,
-                            colCount = grid.first().size,
-                            isDeterminant = isDet,
-                            bounds = combinedBounds,
-                            usedStrokeIds = usedIds
-                        )
+                    val rowStrings = grid.map { row ->
+                        row.joinToString(" & ") { it.latex }
                     }
+                    val latex = "\\begin{$env} ${rowStrings.joinToString(" \\\\ ")} \\end{$env}"
+
+                    val combinedBounds = Rect(
+                        left.bounds.left,
+                        min(left.bounds.top, right.bounds.top),
+                        right.bounds.right,
+                        max(left.bounds.bottom, right.bounds.bottom)
+                    )
+
+                    val usedIds = mutableSetOf(left.stroke.id, right.stroke.id)
+                    insideCells.forEach { usedIds.addAll(it.strokeIds) }
+
+                    return SynthesizedMatrix(
+                        latex = latex,
+                        rowCount = grid.size,
+                        colCount = grid.first().size,
+                        isDeterminant = isDet,
+                        bounds = combinedBounds,
+                        usedStrokeIds = usedIds
+                    )
                 }
             }
         }
@@ -230,29 +238,35 @@ class SpatialStructureSynthesizer(
         medianHeight: Float = 30f
     ): SynthesizedSystem? {
         val eqBlocks = blocks.filter { block ->
-            val latex = block.recognizedLatex ?: ""
-            latex.contains("=") && !latex.contains("\\begin{cases}")
+            val latex = block.recognizedLatex?.trim() ?: return@filter false
+            if (latex.contains("\\begin{cases}")) return@filter false
+            val normalized = latex.removeSuffix("=").trim()
+            val eqCount = normalized.count { it == '=' }
+            eqCount == 1 && !normalized.contains("==") && normalized.substringAfter("=").isNotBlank() && normalized.substringBefore("=").isNotBlank()
         }.sortedBy { it.bounds.top }
 
-        if (eqBlocks.size < 2 || eqBlocks.size > 5) return null
+        if (eqBlocks.size < 2) return null
 
-        // Check vertical stacking and horizontal alignment
-        var validStack = true
+        // Partition into maximal vertically stacked runs of size 2..5
+        val runs = mutableListOf<List<EquationBlock>>()
+        var currentRun = mutableListOf(eqBlocks.first())
         for (i in 1 until eqBlocks.size) {
             val prev = eqBlocks[i - 1]
             val curr = eqBlocks[i]
             val vGap = curr.bounds.top - prev.bounds.bottom
             val leftDiff = abs(curr.bounds.left - prev.bounds.left)
-            if (vGap < -0.5f * medianHeight || vGap > 3.0f * medianHeight || leftDiff > 2.5f * medianHeight) {
-                validStack = false
-                break
+            if (vGap >= -0.5f * medianHeight && vGap <= 3.0f * medianHeight && leftDiff <= 2.5f * medianHeight) {
+                currentRun += curr
+            } else {
+                if (currentRun.size in 2..5) runs += currentRun.toList()
+                currentRun = mutableListOf(curr)
             }
         }
-
-        if (!validStack) return null
+        if (currentRun.size in 2..5) runs += currentRun.toList()
+        val chosen = runs.maxByOrNull { it.size } ?: return null
 
         // Build cases environment LaTeX
-        val rows = eqBlocks.mapNotNull { it.recognizedLatex?.removeSuffix("=")?.trim() }
+        val rows = chosen.mapNotNull { it.recognizedLatex?.trim()?.removeSuffix("=")?.trim() }
         if (rows.size < 2) return null
 
         val casesLatex = "\\begin{cases} " + rows.joinToString(" \\\\ ") + " \\end{cases}"
@@ -261,7 +275,7 @@ class SpatialStructureSynthesizer(
             val transpiled = transpiler.transpile(casesLatex)
             if (transpiled.intent is MathIntent.SystemOfEq) {
                 SynthesizedSystem(
-                    equationBlocks = eqBlocks,
+                    equationBlocks = chosen,
                     synthesizedLatex = casesLatex,
                     intent = transpiled.intent
                 )

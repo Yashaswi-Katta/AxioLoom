@@ -131,6 +131,8 @@ object FastNumericPropagator {
                     if (!evaluated.isNaN()) {
                         bindings[intent.variableName] = evaluated
                         results[id] = FastNumericResult(evaluated, formatSignificant(evaluated, 4))
+                    } else {
+                        bindings.remove(intent.variableName)
                     }
                 }
                 is MathIntent.EvaluationQuery -> {
@@ -161,12 +163,12 @@ object FastNumericPropagator {
         }
         is MathExpr.Symbol -> bindings[expr.name] ?: Double.NaN
         is MathExpr.Unary -> {
-            val v = evaluateExpr(expr.value, bindings, functions, depth)
+            val v = evaluateExpr(expr.value, bindings, functions, depth + 1)
             if (v.isNaN()) Double.NaN else if (expr.negative) -v else v
         }
         is MathExpr.Binary -> {
-            val left = evaluateExpr(expr.left, bindings, functions, depth)
-            val right = evaluateExpr(expr.right, bindings, functions, depth)
+            val left = evaluateExpr(expr.left, bindings, functions, depth + 1)
+            val right = evaluateExpr(expr.right, bindings, functions, depth + 1)
             if (left.isNaN() || right.isNaN()) Double.NaN else when (expr.op) {
                 MathExpr.Op.ADD -> left + right
                 MathExpr.Op.SUBTRACT -> left - right
@@ -177,11 +179,17 @@ object FastNumericPropagator {
                     if (left < 0.0 && !isIntExp) Double.NaN
                     else left.pow(right)
                 }
-                MathExpr.Op.PARALLEL -> if (left + right == 0.0) Double.NaN else (left * right) / (left + right)
+                MathExpr.Op.PARALLEL -> when {
+                    left.isInfinite() && right.isInfinite() -> if (left == right) left else Double.NaN
+                    left.isInfinite() -> right
+                    right.isInfinite() -> left
+                    left + right == 0.0 -> Double.NaN
+                    else -> (left * right) / (left + right)
+                }
             }
         }
         is MathExpr.Builtin -> {
-            val arg = if (expr.arguments.isNotEmpty()) evaluateExpr(expr.arguments[0], bindings, functions, depth) else Double.NaN
+            val arg = if (expr.arguments.isNotEmpty()) evaluateExpr(expr.arguments[0], bindings, functions, depth + 1) else Double.NaN
             if (arg.isNaN()) Double.NaN else when (expr.function) {
                 MathExpr.Function.SIN -> sin(arg)
                 MathExpr.Function.COS -> cos(arg)
@@ -209,7 +217,7 @@ object FastNumericPropagator {
                 if (a.isNaN() || b.isNaN() || a == b) {
                     if (a == b) 0.0 else Double.NaN
                 } else {
-                    quadrature16(expr.body, expr.variable, a, b, bindings, functions, depth)
+                    quadrature16(expr.body, expr.variable, a, b, bindings, functions, depth + 1)
                 }
             } else Double.NaN
         }
@@ -231,14 +239,16 @@ object FastNumericPropagator {
         is MathExpr.Otherwise -> 1.0
         is MathExpr.Piecewise -> {
             var res = Double.NaN
+            var matched = false
             for (branch in expr.branches) {
-                val cond = evaluateExpr(branch.condition, bindings, functions, depth)
+                val cond = evaluateExpr(branch.condition, bindings, functions, depth + 1)
                 if (!cond.isNaN() && cond > 0.5) {
-                    res = evaluateExpr(branch.value, bindings, functions, depth)
+                    res = evaluateExpr(branch.value, bindings, functions, depth + 1)
+                    matched = true
                     break
                 }
             }
-            if (res.isNaN()) evaluateExpr(expr.defaultExpr, bindings, functions, depth) else res
+            if (!matched) evaluateExpr(expr.defaultExpr, bindings, functions, depth + 1) else res
         }
         is MathExpr.Call -> {
             if (depth > 16) Double.NaN
@@ -248,20 +258,25 @@ object FastNumericPropagator {
                     val evaluatedArgs = expr.arguments.map { evaluateExpr(it, bindings, functions, depth + 1) }
                     val localBindings = bindings + funcDef.params.zip(evaluatedArgs).toMap()
                     evaluateExpr(funcDef.body, localBindings, functions, depth + 1)
-                } else {
-                    val arg = if (expr.arguments.isNotEmpty()) evaluateExpr(expr.arguments[0], bindings, functions, depth + 1) else Double.NaN
+                } else if (expr.arguments.size == 1) {
+                    val arg = evaluateExpr(expr.arguments[0], bindings, functions, depth + 1)
                     bindings[expr.function]?.let { it * arg } ?: Double.NaN
+                } else {
+                    Double.NaN
                 }
             }
         }
         is MathExpr.Phasor -> {
-            val mag = evaluateExpr(expr.magnitude, bindings, functions, depth)
-            val deg = evaluateExpr(expr.angleDegrees, bindings, functions, depth)
-            if (mag.isNaN() || deg.isNaN()) Double.NaN else mag * cos(deg * Math.PI / 180.0)
+            val mag = evaluateExpr(expr.magnitude, bindings, functions, depth + 1)
+            val deg = evaluateExpr(expr.angleDegrees, bindings, functions, depth + 1)
+            if (mag.isNaN() || deg.isNaN()) Double.NaN else {
+                val rad = deg * Math.PI / 180.0
+                if (mag != 0.0 && abs(sin(rad)) > 1e-12) Double.NaN else mag * cos(rad)
+            }
         }
         is MathExpr.Derivative -> {
-            if (depth > 16 || expr.order < 1 || expr.order > 4) Double.NaN else {
-                val x0 = bindings[expr.variable] ?: 0.0
+            val x0 = bindings[expr.variable]
+            if (depth > 16 || expr.order < 1 || expr.order > 4 || x0 == null || !x0.isFinite()) Double.NaN else {
                 when (expr.order) {
                     1 -> {
                         val step = 1e-5
@@ -287,16 +302,20 @@ object FastNumericPropagator {
             }
         }
         is MathExpr.Sum -> {
-            val low = evaluateExpr(expr.lower, bindings, functions, depth).roundToInt()
-            val high = evaluateExpr(expr.upper, bindings, functions, depth).roundToInt()
-            if (low > high || high - low > 10_000) Double.NaN else {
-                var sum = 0.0
-                for (k in low..high) {
-                    val term = evaluateExpr(expr.body, bindings + (expr.variable to k.toDouble()), functions, depth)
-                    if (term.isNaN()) { sum = Double.NaN; break }
-                    sum += term
+            val rawLow = evaluateExpr(expr.lower, bindings, functions, depth + 1)
+            val rawHigh = evaluateExpr(expr.upper, bindings, functions, depth + 1)
+            if (!rawLow.isFinite() || !rawHigh.isFinite()) Double.NaN else {
+                val low = rawLow.roundToInt()
+                val high = rawHigh.roundToInt()
+                if (low > high || high.toLong() - low.toLong() > 10_000L) Double.NaN else {
+                    var sum = 0.0
+                    for (k in low..high) {
+                        val term = evaluateExpr(expr.body, bindings + (expr.variable to k.toDouble()), functions, depth + 1)
+                        if (term.isNaN()) { sum = Double.NaN; break }
+                        sum += term
+                    }
+                    sum
                 }
-                sum
             }
         }
         is MathExpr.Limit -> {
@@ -324,12 +343,13 @@ object FastNumericPropagator {
         is MathExpr.Gradient,
         is MathExpr.Divergence,
         is MathExpr.Curl -> Double.NaN
-        is MathExpr.TaylorSeries -> evaluateExpr(expr.body, bindings, functions, depth)
+        is MathExpr.TaylorSeries -> Double.NaN
         is MathExpr.DiscreteSequence -> {
-            if (expr.elements.isNotEmpty()) evaluateExpr(expr.elements[0], bindings, functions, depth) else Double.NaN
+            if (expr.elements.isNotEmpty()) evaluateExpr(expr.elements[0], bindings, functions, depth + 1) else Double.NaN
         }
         is MathExpr.IndexedSequence -> {
-            bindings["${expr.name}_${evaluateExpr(expr.index, bindings, functions, depth).roundToInt()}"] ?: Double.NaN
+            val idx = evaluateExpr(expr.index, bindings, functions, depth + 1)
+            if (!idx.isFinite()) Double.NaN else bindings["${expr.name}_${idx.roundToInt()}"] ?: Double.NaN
         }
         is MathExpr.DiscreteConvolution,
         is MathExpr.CircularConvolution,

@@ -20,12 +20,17 @@ class LatexToSymjaTranspiler {
         if (clean.startsWith("$$") && clean.endsWith("$$") && clean.length >= 4) clean = clean.substring(2, clean.length - 2)
         else if (clean.startsWith('$') && clean.endsWith('$') && clean.length >= 2) clean = clean.substring(1, clean.length - 1)
         clean = com.axioloom.app.domain.model.EngineeringConstants.expandSiSuffixes(clean)
-        clean = clean.replace(TEX_FORMATTING_REGEX, "")
+        clean = clean.replace(LEFT_RIGHT_DOT_REGEX, "")
+            .replace(LIMITS_SPACE_REGEX, " ")
+            .replace(PRIME_GROUP_REGEX) { "'".repeat(Regex("""\\prime""").findAll(it.groupValues[1]).count()) }
+            .replace(PRIME_REGEX, "'")
+            .replace(TEX_FORMATTING_REGEX, "")
             .replace("\\{", "{")
             .replace("\\}", "}")
             .replace("\\ast", " \\ast ")
             .replace("\\star", " \\ast ")
             .replace(PUNCTUATION_SPACING_REGEX, " ")
+            .replace(BACKSLASH_SPACE_REGEX, " ")
             .replace(LE_REGEX, "<=")
             .replace(GE_REGEX, ">=")
             .replace(NEQ_REGEX, "!=")
@@ -50,15 +55,15 @@ class LatexToSymjaTranspiler {
             .replace(OINT_REGEX, "\\int ")
             .replace(FOURIER_REGEX, "\\fourier ")
             .replace(DEG_REGEX) { "((${it.groupValues[1]}) * \\pi / 180)" }
-            .replace(RAD_REGEX) { "((${it.groupValues[1]}) * 180 / \\pi)" }
-            .replace(FONT_WRAPPERS_REGEX) { it.groupValues[1] }
-            .replace(MATHRM_D_REGEX, "d")
+            .replace(RAD_REGEX) { "(${it.groupValues[1]})" }
+            .replace(MATHRM_D_REGEX, "d ")
+            .replace(FONT_WRAPPERS_REGEX) { "${it.groupValues[1]} " }
             .replace(ILAPLACE_REGEX) { "\\ilaplace " }
             .replace(IZTRANS_REGEX) { "\\iztrans " }
             .replace(LAPLACE_REGEX) { "\\laplace " }
             .replace(ZTRANS_REGEX) { "\\ztrans " }
             .replace(OPERATOR_NAME_REGEX) {
-                "\\" + (if (it.groupValues[1] == "div") "divergence" else it.groupValues[1])
+                "\\" + (if (it.groupValues[1] == "div") "divergence" else it.groupValues[1]) + " "
             }
             .trim()
         val tokens = Lexer(clean).lex().toMutableList()
@@ -77,6 +82,16 @@ class LatexToSymjaTranspiler {
         expect(tokens.isNotEmpty(), "Empty mathematical expression")
         val isEquationSystem = tokens.size >= 2 && tokens.first().kind == Kind.BEGIN && tokens.first().text == "cases" &&
             tokens.last().kind == Kind.END && tokens.last().text == "cases" &&
+            run {
+                var depth = 0
+                var closedEarly = false
+                for (i in 0 until tokens.lastIndex) {
+                    if (tokens[i].kind in opens) depth++
+                    if (tokens[i].kind in closes) depth--
+                    if (depth == 0) { closedEarly = true; break }
+                }
+                !closedEarly
+            } &&
             splitTop(tokens.subList(1, tokens.lastIndex), Kind.ROW).filter { it.isNotEmpty() }.let { rows ->
                 rows.isNotEmpty() && rows.all { row ->
                     val halves = splitTop(row, Kind.EQUAL)
@@ -102,13 +117,20 @@ class LatexToSymjaTranspiler {
             expect(halves.size <= 2, "Only a definition followed by one terminal equals sign is supported")
             if (halves.size == 1) MathIntent.EvaluationQuery(parse(tokens, boundSymbols), approximate) else {
                 expect(halves.all { it.isNotEmpty() }, "Missing side of equation")
-                val rhs = parse(halves[1], boundSymbols)
                 val signature = functionSignature(halves[0])
-                if (signature != null && solveTarget == null) {
+                val rhsScope = if (signature != null) signature.second.toSet() else emptySet()
+                val rhs = parse(halves[1], boundSymbols, rhsScope)
+                val rhsDeriv = findOdeDerivative(rhs)
+                if (signature != null && solveTarget == null &&
+                    !(rhsDeriv != null && rhsDeriv.body is MathExpr.Symbol && rhsDeriv.body.name == signature.first)
+                ) {
                     MathIntent.FunctionDef(signature.first, signature.second, rhs, approximate)
                 } else {
                     val lhs = parse(halves[0], boundSymbols)
-                    val odeDeriv = findOdeDerivative(lhs) ?: findOdeDerivative(rhs)
+                    val lhsDeriv = findOdeDerivative(lhs)
+                    val odeDeriv = lhsDeriv ?: rhsDeriv?.takeIf {
+                        it.body is MathExpr.Symbol && lhs.references().any { ref -> ref.name == it.body.name }
+                    }
                     if (odeDeriv != null && odeDeriv.body is MathExpr.Symbol) {
                         val depVar = (odeDeriv.body as MathExpr.Symbol).name
                         val indepVar = odeDeriv.variable
@@ -181,9 +203,15 @@ class LatexToSymjaTranspiler {
                         var end = at
                         while (end < text.length && (text[end] in 'a'..'z' || text[end] in 'A'..'Z')) end++
                         val word = text.substring(start, end)
+                        val followedByCall = end < text.length && text[end] in "({"
+                        val ambiguousShort = word in setOf("re", "im", "Re", "Im", "tr", "arg", "eig", "zc", "zl", "Zc", "Zl", "ZC", "ZL", "delta", "step")
                         if (word == "otherwise") { at = end; tokens += Token(Kind.OTHERWISE, word, start) }
-                        else if (word in functions || word.equals("Zc", ignoreCase = true) || word.equals("Zl", ignoreCase = true) || word in setOf("taylor", "series", "conv", "cconv", "dft", "idft", "laplace", "ilaplace", "ztrans", "iztrans", "vec", "mathbf", "boldsymbol", "mathrm", "text")) { at = end; tokens += Token(Kind.COMMAND, word, start) }
-                        else if (end < text.length && text[end] == '_') {
+                        else if ((word in functions && (!ambiguousShort || followedByCall)) ||
+                            (word.equals("Zc", ignoreCase = true) && followedByCall) ||
+                            (word.equals("Zl", ignoreCase = true) && followedByCall) ||
+                            word in setOf("taylor", "series", "conv", "cconv", "dft", "idft", "laplace", "ilaplace", "ztrans", "iztrans", "vec", "mathbf", "boldsymbol", "mathrm", "text")
+                        ) { at = end; tokens += Token(Kind.COMMAND, word, start) }
+                        else if (end < text.length && text[end] == '_' && word.length == 1) {
                             at = end
                             tokens += Token(Kind.NAME, word, start)
                         } else tokens += Token(Kind.NAME, c.toString(), start)
@@ -251,7 +279,10 @@ class LatexToSymjaTranspiler {
                             '\u2260' -> Kind.NEQ
                             '?' -> Kind.QUESTION
                             '&' -> Kind.AMP
-                            '|' -> if (at < text.length && text[at] == '|') { at++; Kind.PARALLEL } else Kind.BAR
+                            '|' -> if (at < text.length && text[at] == '|' &&
+                                (start > 0 && text[start - 1].isWhitespace()) &&
+                                (at + 1 < text.length && text[at + 1].isWhitespace())
+                            ) { at++; Kind.PARALLEL } else Kind.BAR
                             '\'' -> Kind.PRIME
                             '\u2220' -> Kind.ANGLE
                             '\u2248' -> Kind.APPROX
@@ -379,15 +410,16 @@ class LatexToSymjaTranspiler {
                     }
                     when {
                         primes > 0 -> {
+                            val defaultIndep = if (name == "x") "t" else "x"
                             val indep = if (accept(Kind.LP)) {
                                 val arg = expression()
                                 need(Kind.RP)
-                                if (arg is MathExpr.Symbol) arg.name else "x"
-                            } else "x"
+                                if (arg is MathExpr.Symbol) arg.name else defaultIndep
+                            } else defaultIndep
                             MathExpr.Derivative(MathExpr.Symbol(name), indep, primes)
                         }
-                        accept(Kind.LP) || accept(Kind.LB) -> {
-                            val closing = if (tokens[at - 1].kind == Kind.LB) Kind.RB else Kind.RP
+                        accept(Kind.LP) -> {
+                            val closing = Kind.RP
                             when (name) {
                                 "u", "step", "unitstep" -> MathExpr.Builtin(MathExpr.Function.UNIT_STEP, arguments(closing))
                                 "delta", "dirac", "diracdelta" -> MathExpr.Builtin(MathExpr.Function.DIRAC_DELTA, arguments(closing))
@@ -408,25 +440,25 @@ class LatexToSymjaTranspiler {
                                 }
                                 "laplace" -> {
                                     val args = arguments(closing)
-                                    val tVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "t"
+                                    val tVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "t"
                                     val sVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "s"
                                     MathExpr.LaplaceTransform(args.first(), tVar, sVar)
                                 }
                                 "ilaplace" -> {
                                     val args = arguments(closing)
-                                    val sVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "s"
+                                    val sVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "s"
                                     val tVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "t"
                                     MathExpr.InverseLaplaceTransform(args.first(), sVar, tVar)
                                 }
                                 "ztrans" -> {
                                     val args = arguments(closing)
-                                    val nVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "n"
+                                    val nVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "n"
                                     val zVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "z"
                                     MathExpr.ZTransform(args.first(), nVar, zVar)
                                 }
                                 "iztrans" -> {
                                     val args = arguments(closing)
-                                    val zVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "z"
+                                    val zVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "z"
                                     val nVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "n"
                                     MathExpr.InverseZTransform(args.first(), zVar, nVar)
                                 }
@@ -568,9 +600,9 @@ class LatexToSymjaTranspiler {
             }
             return lower to upper
         }
-        fun body(): MathExpr = if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression()
+        fun body(): MathExpr = if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21)
         fun parseTaylorSeries(): MathExpr {
-            if (!accept(Kind.LP)) return MathExpr.TaylorSeries(prefix(), "x", MathExpr.Number("0"), 5)
+            if (!accept(Kind.LP)) return MathExpr.TaylorSeries(expression(21), "x", MathExpr.Number("0"), 5)
             val args = arguments(Kind.RP)
             val body = args.getOrElse(0) { MathExpr.Number("0") }
             val variable = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "x"
@@ -585,10 +617,11 @@ class LatexToSymjaTranspiler {
             "imaginaryi", "imath" -> MathExpr.Constant.I
             "taylor", "series" -> parseTaylorSeries()
             "frac", "dfrac", "tfrac" -> {
-                val numerator = group()
-                val denominator = group()
+                val numerator = script()
+                val denominator = script()
                 val differential = Parser(denominator, boundSymbols, localScope)
-                val isD = numerator.isNotEmpty() && numerator[0].kind == Kind.NAME && numerator[0].text == "d"
+                val isD = numerator.isNotEmpty() && numerator[0].kind == Kind.NAME && numerator[0].text == "d" &&
+                    numerator.getOrNull(1)?.kind != Kind.UNDER
                 var order = 1
                 var inlineBodyTokens: List<Token>? = null
 
@@ -599,37 +632,48 @@ class LatexToSymjaTranspiler {
                         val ordParser = Parser(numerator.subList(2, numerator.size), boundSymbols, localScope)
                         val ordToks = if (ordParser.peek()?.kind == Kind.LB) ordParser.group() else listOf(ordParser.take())
                         val ordExpr = Parser(ordToks, boundSymbols, localScope).expression()
-                        if (ordExpr is MathExpr.Number) {
-                            order = ordExpr.value.toIntOrNull() ?: 1
-                        }
+                        expect(ordExpr is MathExpr.Number, "Derivative order must be a positive integer")
+                        order = (ordExpr as MathExpr.Number).value.toIntOrNull()
+                            ?: throw MathParseException("Derivative order must be a positive integer")
+                        expect(order >= 1, "Derivative order must be >= 1")
                         if (ordParser.at < numerator.size - 2) {
                             inlineBodyTokens = numerator.subList(2 + ordParser.at, numerator.size)
                         }
                     } else if (numerator.size == 2 && numerator[1].kind == Kind.NUMBER) {
-                        order = numerator[1].text.toIntOrNull() ?: 1
+                        order = numerator[1].text.toIntOrNull() ?: throw MathParseException("Derivative order must be a positive integer")
+                        expect(order >= 1, "Derivative order must be >= 1")
                     } else if (numerator.size >= 2) {
                         order = 1
                         inlineBodyTokens = numerator.subList(1, numerator.size)
                     }
                 }
-                if (isD && denominator.firstOrNull()?.let { it.kind == Kind.NAME && it.text == "d" } == true && denominator.size >= 2) {
+                if (isD && denominator.firstOrNull()?.let { it.kind == Kind.NAME && it.text == "d" } == true &&
+                    denominator.size >= 2 && denominator.getOrNull(1)?.kind != Kind.UNDER
+                ) {
                     differential.at = 1
                     val variable = differential.identifier()
                     if (differential.accept(Kind.POWER)) {
-                        if (differential.peek()?.kind == Kind.LB) differential.group() else differential.take()
+                        val denomOrdToks = if (differential.peek()?.kind == Kind.LB) differential.group() else listOf(differential.take())
+                        val denomOrdExpr = parse(denomOrdToks, boundSymbols, localScope)
+                        val denomOrd = (denomOrdExpr as? MathExpr.Number)?.value?.toIntOrNull()
+                        expect(denomOrd == order, "Derivative numerator and denominator orders must match")
+                    } else {
+                        expect(order == 1, "Higher-order derivative denominator must match order $order")
                     }
                     expect(differential.at == denominator.size, "Only derivatives d/dx or d^n/dx^n are supported")
+                    val derivScope = localScope + variable
                     val derivBody = if (inlineBodyTokens != null && inlineBodyTokens.isNotEmpty()) {
-                        parse(inlineBodyTokens, boundSymbols, localScope)
+                        parse(inlineBodyTokens, boundSymbols, derivScope)
                     } else {
-                        body()
+                        val prevAdded = localScope.add(variable)
+                        try { body() } finally { if (prevAdded) localScope.remove(variable) }
                     }
                     MathExpr.Derivative(derivBody, variable, order)
                 } else MathExpr.Binary(MathExpr.Op.DIVIDE, parse(numerator, boundSymbols, localScope), parse(denominator, boundSymbols, localScope))
             }
             "sqrt" -> {
                 val root = if (peek()?.kind == Kind.LS) parse(group(), boundSymbols, localScope) else null
-                val value = parse(group(), boundSymbols, localScope)
+                val value = parse(script(), boundSymbols, localScope)
                 if (root == null) MathExpr.Builtin(MathExpr.Function.SQRT, listOf(value)) else MathExpr.Binary(MathExpr.Op.POWER, value, MathExpr.Binary(MathExpr.Op.DIVIDE, MathExpr.Number("1"), root))
             }
             "int" -> {
@@ -652,9 +696,10 @@ class LatexToSymjaTranspiler {
                     scan++
                 }
                 expect(differentialAt >= 0, "Integral must end with a differential such as d x")
-                val integrand = parse(tokens.subList(start, differentialAt), boundSymbols, localScope)
+                val rawIntegrandTokens = tokens.subList(start, differentialAt)
                 at = differentialAt + 1
                 val variable = identifier()
+                val integrand = if (rawIntegrandTokens.isEmpty()) MathExpr.Number("1") else parse(rawIntegrandTokens, boundSymbols, localScope + variable)
                 MathExpr.Integral(integrand, variable, lower?.let { parse(it, boundSymbols, localScope) }, upper?.let { parse(it, boundSymbols, localScope) })
             }
             "sum", "prod" -> {
@@ -665,9 +710,8 @@ class LatexToSymjaTranspiler {
                 val variableParser = Parser(parts[0], boundSymbols, localScope)
                 val variable = variableParser.identifier()
                 expect(variableParser.at == parts[0].size, "Invalid $name variable")
-                localScope.add(variable)
-                val sBody = body()
-                localScope.remove(variable)
+                val added = localScope.add(variable)
+                val sBody = try { body() } finally { if (added) localScope.remove(variable) }
                 if (name == "prod") {
                     MathExpr.Call("Product", listOf(sBody, MathExpr.Symbol(variable), parse(parts[1], boundSymbols, localScope), parse(requireNotNull(upper), boundSymbols, localScope)))
                 } else {
@@ -695,7 +739,9 @@ class LatexToSymjaTranspiler {
                 val variableParser = Parser(parts[0], boundSymbols, localScope)
                 val variable = variableParser.identifier()
                 expect(variableParser.at == parts[0].size, "Invalid limit variable")
-                MathExpr.Limit(body(), variable, parse(parts[1], boundSymbols, localScope))
+                val added = localScope.add(variable)
+                val limBody = try { body() } finally { if (added) localScope.remove(variable) }
+                MathExpr.Limit(limBody, variable, parse(parts[1], boundSymbols, localScope))
             }
             "vec", "mathbf", "boldsymbol", "mathrm", "text" -> {
                 val argTokens = if (peek()?.kind == Kind.LB) group() else listOf(take())
@@ -705,7 +751,7 @@ class LatexToSymjaTranspiler {
                 if (peek()?.kind in setOf(Kind.LP, Kind.LB)) {
                     val closing = if (take().kind == Kind.LB) Kind.RB else Kind.RP
                     val args = arguments(closing)
-                    val tVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "t"
+                    val tVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "t"
                     val sVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "s"
                     MathExpr.LaplaceTransform(args.first(), tVar, sVar)
                 } else MathExpr.LaplaceTransform(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21), "t", "s")
@@ -714,7 +760,7 @@ class LatexToSymjaTranspiler {
                 if (peek()?.kind in setOf(Kind.LP, Kind.LB)) {
                     val closing = if (take().kind == Kind.LB) Kind.RB else Kind.RP
                     val args = arguments(closing)
-                    val sVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "s"
+                    val sVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "s"
                     val tVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "t"
                     MathExpr.InverseLaplaceTransform(args.first(), sVar, tVar)
                 } else MathExpr.InverseLaplaceTransform(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21), "s", "t")
@@ -723,7 +769,7 @@ class LatexToSymjaTranspiler {
                 if (peek()?.kind in setOf(Kind.LP, Kind.LB)) {
                     val closing = if (take().kind == Kind.LB) Kind.RB else Kind.RP
                     val args = arguments(closing)
-                    val nVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "n"
+                    val nVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "n"
                     val zVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "z"
                     MathExpr.ZTransform(args.first(), nVar, zVar)
                 } else MathExpr.ZTransform(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21), "n", "z")
@@ -732,7 +778,7 @@ class LatexToSymjaTranspiler {
                 if (peek()?.kind in setOf(Kind.LP, Kind.LB)) {
                     val closing = if (take().kind == Kind.LB) Kind.RB else Kind.RP
                     val args = arguments(closing)
-                    val zVar = if (args.size >= 3 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "z"
+                    val zVar = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "z"
                     val nVar = if (args.size >= 3 && args[2] is MathExpr.Symbol) (args[2] as MathExpr.Symbol).name else "n"
                     MathExpr.InverseZTransform(args.first(), zVar, nVar)
                 } else MathExpr.InverseZTransform(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21), "z", "n")
@@ -762,7 +808,15 @@ class LatexToSymjaTranspiler {
                 } else MathExpr.Curl(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21), listOf("x", "y", "z"))
             }
             "unitstep", "step" -> MathExpr.Builtin(MathExpr.Function.UNIT_STEP, listOf(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21)))
-            "diracdelta", "dirac", "delta" -> MathExpr.Builtin(MathExpr.Function.DIRAC_DELTA, listOf(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21)))
+            "diracdelta", "dirac" -> MathExpr.Builtin(MathExpr.Function.DIRAC_DELTA, listOf(if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21)))
+            "delta" -> {
+                if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) {
+                    val closing = if (take().kind == Kind.LB) Kind.RB else Kind.RP
+                    MathExpr.Builtin(MathExpr.Function.DIRAC_DELTA, arguments(closing))
+                } else {
+                    MathExpr.Symbol("delta")
+                }
+            }
             "theta" -> {
                 if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) {
                     MathExpr.Builtin(MathExpr.Function.UNIT_STEP, listOf(prefix()))
@@ -883,8 +937,13 @@ class LatexToSymjaTranspiler {
     }
 
     private companion object {
+        val LEFT_RIGHT_DOT_REGEX = Regex("""\\(?:left|right)\s*\.""")
+        val LIMITS_SPACE_REGEX = Regex("""\\(?:limits|space)(?![A-Za-z])""")
+        val PRIME_GROUP_REGEX = Regex("""\^\s*\{\s*((?:\\prime\s*)+)\}""")
+        val PRIME_REGEX = Regex("""(?:\^\s*)?\\prime\b""")
+        val BACKSLASH_SPACE_REGEX = Regex("""(?<!\\)\\ """)
         val TEX_FORMATTING_REGEX = Regex("""\\(?:left|right|quad|qquad)(?![A-Za-z])""")
-        val PUNCTUATION_SPACING_REGEX = Regex("""\\[,;:!]""")
+        val PUNCTUATION_SPACING_REGEX = Regex("""(?<!\\)\\[,;:!]""")
         val LE_REGEX = Regex("""\\(?:le|leq)(?![a-zA-Z])""")
         val GE_REGEX = Regex("""\\(?:ge|geq)(?![a-zA-Z])""")
         val NEQ_REGEX = Regex("""\\neq(?![a-zA-Z])""")
@@ -912,7 +971,7 @@ class LatexToSymjaTranspiler {
         val IZTRANS_REGEX = Regex("""\\mathcal\s*(?:\{\s*Z\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*Z\s*\}|Z\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")
         val LAPLACE_REGEX = Regex("""\\mathcal\s*(?:\{\s*L\s*\}|L\b)(?!\s*\^)""")
         val ZTRANS_REGEX = Regex("""\\mathcal\s*(?:\{\s*Z\s*\}|Z\b)(?!\s*\^)""")
-        val OPERATOR_NAME_REGEX = Regex("""\\operatorname\s*\{\s*(sin|cos|tan|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|ln|log|exp|sqrt|det|transpose|inverse|eigenvalues|eig|eigenvectors|tr|trace|rank|rref|Re|re|Im|im|conj|conjugate|arg|laplace|ilaplace|ztrans|grad|div|curl|step|unitstep|delta|dirac|diracdelta|taylor|series|conv|cconv|dft|idft|linreg|polyreg|mean|stdev)\s*\}""")
+        val OPERATOR_NAME_REGEX = Regex("""\\operatorname\s*\{\s*(sin|cos|tan|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|ln|log|exp|sqrt|abs|factorial|det|transpose|inverse|eigenvalues|eig|eigenvectors|tr|trace|rank|rref|Re|re|Im|im|conj|conjugate|arg|laplace|ilaplace|ztrans|iztrans|fourier|prod|lim|sum|grad|div|curl|step|unitstep|delta|dirac|diracdelta|taylor|series|conv|cconv|dft|idft|linreg|polyreg|mean|stdev)\s*\}""")
         val SUBSCRIPT_IDENTIFIER_REGEX = Regex("[A-Za-z0-9]+")
         val opens = setOf(Kind.LP, Kind.LB, Kind.LS, Kind.BEGIN)
         val closes = setOf(Kind.RP, Kind.RB, Kind.RS, Kind.END)

@@ -111,13 +111,13 @@ class OnnxHmerEngine(
     @Volatile private var loaded: LoadedModel? = null
     @Volatile private var closed = false
 
-    fun reload(): HmerAvailability {
+    suspend fun reload(): HmerAvailability = withContext(Dispatchers.Default) {
         synchronized(lock) {
+            if (closed) return@synchronized HmerAvailability.Unavailable("HMER engine is closed")
             loaded?.close()
             loaded = null
-            closed = false
         }
-        return kotlinx.coroutines.runBlocking { open() }
+        open()
     }
 
     suspend fun open(): HmerAvailability = withContext(Dispatchers.Default) {
@@ -125,53 +125,9 @@ class OnnxHmerEngine(
             if (closed) return@synchronized HmerAvailability.Unavailable("HMER engine is closed")
             loaded?.let { return@synchronized HmerAvailability.Ready(it.config.kind) }
 
-            val externalManager = ExternalModelManager(appContext)
-            if (externalManager.hasCustomModel()) {
-                val customVocab = try {
-                    externalManager.getValidCustomVocabFile()?.let { HmerVocabulary.fromLines(it.readLines()) }
-                } catch (_: Exception) { null }
-                if (customVocab != null) {
-                    try {
-                        val sessionOptions = OrtSession.SessionOptions().apply {
-                            setIntraOpNumThreads(INTRA_OP_THREADS)
-                            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                        }
-                        val env = OrtEnvironment.getEnvironment()
-                        if (externalManager.isEncoderDecoder()) {
-                            val enc = env.createSession(externalManager.customEncoderFile.absolutePath, sessionOptions)
-                            val dec = env.createSession(externalManager.customDecoderFile.absolutePath, sessionOptions)
-                            val cfg = HmerModelConfig.EncoderDecoder(
-                                encoderAsset = externalManager.customEncoderFile.absolutePath,
-                                decoderAsset = externalManager.customDecoderFile.absolutePath,
-                                imageInput = "input_image",
-                                encoderMaskInput = "image_mask",
-                                featureOutput = "feature_map",
-                                decoderFeatureInput = "feature_map",
-                                decoderTokenInput = "tokens",
-                                decoderCoverageInput = "coverage_past",
-                                decoderLogitsOutput = "logits",
-                                decoderCoverageOutput = "coverage",
-                                maxSequenceLength = 128
-                            )
-                            loaded = LoadedModel(cfg, customVocab, encoder = enc, decoder = dec)
-                            return@synchronized HmerAvailability.Ready(HmerModelKind.ENCODER_DECODER)
-                        } else if (externalManager.customModelFile.exists()) {
-                            val single = env.createSession(externalManager.customModelFile.absolutePath, sessionOptions)
-                            val cfg = HmerModelConfig.SingleGraph(
-                                modelAsset = externalManager.customModelFile.absolutePath,
-                                imageInput = "input_image",
-                                maskInput = "image_mask",
-                                tokenInput = "tokens",
-                                logitsOutput = "logits",
-                                maxSequenceLength = 128
-                            )
-                            loaded = LoadedModel(cfg, customVocab, single = single)
-                            return@synchronized HmerAvailability.Ready(HmerModelKind.SINGLE_GRAPH)
-                        }
-                    } catch (e: Exception) {
-                        android.util.Log.w("OnnxHmerEngine", "Failed to load custom model from disk, falling back to assets", e)
-                    }
-                }
+            tryLoadCustomModel()?.let { customModel ->
+                loaded = customModel
+                return@synchronized HmerAvailability.Ready(customModel.config.kind)
             }
             val config = configuredModel ?: return@synchronized HmerAvailability.Unavailable(
                 "No HMER ONNX asset found. Bundle hmer/hmer.onnx or both encoder/decoder assets."
@@ -191,6 +147,81 @@ class OnnxHmerEngine(
                     "Could not initialize ${config.kind} model: ${failure.message ?: failure.javaClass.simpleName}"
                 )
             }
+        }
+    }
+
+    private fun tryLoadCustomModel(): LoadedModel? {
+        val externalManager = ExternalModelManager(appContext)
+        if (!externalManager.hasCustomModel()) return null
+        val customVocab = try {
+            externalManager.getValidCustomVocabFile()?.let { HmerVocabulary.fromLines(it.readLines()) }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val sessionOptions = OrtSession.SessionOptions()
+        return try {
+            val env = OrtEnvironment.getEnvironment()
+            sessionOptions.setIntraOpNumThreads(INTRA_OP_THREADS)
+            sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            if (externalManager.isEncoderDecoder()) {
+                val enc = env.createSession(externalManager.customEncoderFile.absolutePath, sessionOptions)
+                var dec: OrtSession? = null
+                try {
+                    dec = env.createSession(externalManager.customDecoderFile.absolutePath, sessionOptions)
+                    val hasFeatureMask = enc.outputInfo.containsKey("feature_mask") && dec.inputInfo.containsKey("feature_mask")
+                    val hasCoverage = dec.inputInfo.containsKey("coverage_past") && dec.outputInfo.containsKey("coverage")
+                    val cfg = HmerModelConfig.EncoderDecoder(
+                        encoderAsset = externalManager.customEncoderFile.absolutePath,
+                        decoderAsset = externalManager.customDecoderFile.absolutePath,
+                        imageInput = "input_image",
+                        encoderMaskInput = if (enc.inputInfo.containsKey("image_mask")) "image_mask" else null,
+                        featureOutput = "feature_map",
+                        encoderFeatureMaskOutput = if (hasFeatureMask) "feature_mask" else null,
+                        decoderFeatureInput = "feature_map",
+                        decoderMaskInput = if (hasFeatureMask) "feature_mask" else null,
+                        decoderTokenInput = "tokens",
+                        decoderCoverageInput = if (hasCoverage) "coverage_past" else null,
+                        decoderLogitsOutput = "logits",
+                        decoderCoverageOutput = if (hasCoverage) "coverage" else null,
+                        maxSequenceLength = 128
+                    )
+                    requireInputs(enc, listOfNotNull(cfg.imageInput, cfg.encoderMaskInput))
+                    requireOutputs(enc, listOfNotNull(cfg.featureOutput, cfg.encoderFeatureMaskOutput))
+                    requireInputs(dec, listOfNotNull(cfg.decoderFeatureInput, cfg.decoderMaskInput, cfg.decoderTokenInput, cfg.decoderCoverageInput))
+                    requireOutputs(dec, listOfNotNull(cfg.decoderLogitsOutput, cfg.decoderCoverageOutput))
+                    LoadedModel(cfg, customVocab, encoder = enc, decoder = dec)
+                } catch (t: Throwable) {
+                    runCatching { dec?.close() }
+                    runCatching { enc.close() }
+                    throw t
+                }
+            } else if (externalManager.customModelFile.exists()) {
+                val single = env.createSession(externalManager.customModelFile.absolutePath, sessionOptions)
+                try {
+                    val cfg = HmerModelConfig.SingleGraph(
+                        modelAsset = externalManager.customModelFile.absolutePath,
+                        imageInput = "input_image",
+                        maskInput = if (single.inputInfo.containsKey("image_mask")) "image_mask" else null,
+                        tokenInput = "tokens",
+                        logitsOutput = "logits",
+                        maxSequenceLength = 128
+                    )
+                    requireInputs(single, listOfNotNull(cfg.imageInput, cfg.maskInput, cfg.tokenInput))
+                    requireOutputs(single, listOf(cfg.logitsOutput))
+                    LoadedModel(cfg, customVocab, single = single)
+                } catch (t: Throwable) {
+                    runCatching { single.close() }
+                    throw t
+                }
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("OnnxHmerEngine", "Failed to load custom model from disk, falling back to assets", e)
+            null
+        } finally {
+            runCatching { sessionOptions.close() }
         }
     }
 
@@ -305,34 +336,34 @@ class OnnxHmerEngine(
     }
 
     private fun materializeAsset(assetPath: String): String {
-        val appVersionCode = runCatching {
+        val (appVersionCode, lastUpdateTime) = runCatching {
             val pInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 appContext.packageManager.getPackageInfo(appContext.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
             } else {
                 @Suppress("DEPRECATION")
                 appContext.packageManager.getPackageInfo(appContext.packageName, 0)
             }
-            androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pInfo)
-        }.getOrDefault(1L)
-        val directory = File(appContext.cacheDir, "axioloom_hmer_models_v$appVersionCode")
-        if (!directory.exists()) {
-            directory.mkdirs()
-            appContext.cacheDir.listFiles()?.filter {
-                it.isDirectory && it.name.startsWith("axioloom_hmer_models") && it.name != directory.name
-            }?.forEach { it.deleteRecursively() }
+            androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(pInfo) to pInfo.lastUpdateTime
+        }.getOrDefault(1L to 0L)
+        val directory = File(appContext.cacheDir, "axioloom_hmer_models_v${appVersionCode}_$lastUpdateTime")
+        if (!directory.exists() && !directory.mkdirs() && !directory.exists()) {
+            throw IOException("Cannot create private model cache")
         }
-        if (!directory.exists()) throw IOException("Cannot create private model cache")
+        appContext.cacheDir.listFiles()?.filter {
+            it.isDirectory && it.name.startsWith("axioloom_hmer_models") && it.name != directory.name
+        }?.forEach { it.deleteRecursively() }
         val destination = File(directory, assetPath.replace('/', '_'))
-        val assetFd = runCatching { appContext.assets.openFd(assetPath) }.getOrNull()
-        val assetLength = assetFd?.length ?: -1L
-        assetFd?.close()
+        val assetLength = runCatching {
+            appContext.assets.openFd(assetPath).use { it.length }
+        }.getOrDefault(-1L)
         val needsMaterialize = !destination.isFile || destination.length() == 0L || (assetLength > 0L && destination.length() != assetLength)
         if (needsMaterialize) {
-            destination.delete()
             val temporary = File(directory, destination.name + ".tmp")
             try {
                 appContext.assets.open(assetPath).use { input -> temporary.outputStream().use(input::copyTo) }
-                if (!temporary.renameTo(destination)) throw IOException("Cannot finalize cached model asset '$assetPath'")
+                if (!temporary.renameTo(destination)) {
+                    temporary.copyTo(destination, overwrite = true)
+                }
             } finally {
                 temporary.delete()
             }
@@ -422,7 +453,12 @@ class OnnxHmerEngine(
                     .distinct()
                     .filter { it.isNotBlank() && it != bestLatex }
                     .take(3)
-                return HmerInferenceResult.Recognized(bestLatex, best.tokens.drop(1), best.isEnded, alternatives)
+                return HmerInferenceResult.Recognized(
+                    bestLatex,
+                    best.tokens.drop(1).filter { it != model.vocabulary.endId },
+                    best.isEnded,
+                    alternatives
+                )
             }
         } finally {
             image.close()
@@ -534,6 +570,9 @@ class OnnxHmerEngine(
                                         val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
                                             IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
                                         })
+                                        require(updatedCoverage.second.contentEquals(coverageShape)) {
+                                            "Decoder coverage shape ${updatedCoverage.second.contentToString()} does not match ${coverageShape.contentToString()}"
+                                        }
                                         nextCov = updatedCoverage.first
                                     }
                                 }
@@ -556,7 +595,12 @@ class OnnxHmerEngine(
                         .distinct()
                         .filter { it.isNotBlank() && it != bestLatex }
                         .take(3)
-                    return HmerInferenceResult.Recognized(bestLatex, best.tokens.drop(1), best.isEnded, alternatives)
+                    return HmerInferenceResult.Recognized(
+                    bestLatex,
+                    best.tokens.drop(1).filter { it != model.vocabulary.endId },
+                    best.isEnded,
+                    alternatives
+                )
                 }
             }
         } finally {
@@ -589,6 +633,9 @@ class OnnxHmerEngine(
 
     private fun readFloatTensor(value: OnnxValue): Pair<FloatArray, LongArray> {
         val tensor = outputTensor(value)
+        require(tensor.info.type == ai.onnxruntime.OnnxJavaType.FLOAT) {
+            "Expected FLOAT tensor output, got ${tensor.info.type}"
+        }
         val shape = tensor.info.shape
         val buffer: FloatBuffer = tensor.floatBuffer
         buffer.rewind()
@@ -661,11 +708,16 @@ internal fun selectGreedyToken(logits: FloatArray, shape: LongArray, vocabularyS
 /** Extracts the vocabulary logits from the last sequence position of [1,V] or [1,T,V] logits with shape checks. */
 internal fun extractFinalStepLogits(logits: FloatArray, shape: LongArray, vocabularySize: Int): FloatArray {
     require(vocabularySize > 0 && shape.isNotEmpty())
+    require(shape.first() == 1L) { "Expected batch dimension 1, got ${shape.first()}" }
     require(shape.last() == vocabularySize.toLong()) {
         "Logit vocabulary dimension ${shape.last()} does not match vocabulary size $vocabularySize"
     }
-    require(logits.size >= vocabularySize) {
-        "Logits array size ${logits.size} is smaller than vocabulary size $vocabularySize"
+    val expected = shape.fold(1L) { product, dimension ->
+        require(dimension > 0L) { "Logit tensor has unresolved dimension ${shape.contentToString()}" }
+        Math.multiplyExact(product, dimension)
+    }
+    require(expected == logits.size.toLong() && logits.size % vocabularySize == 0) {
+        "Logit data size ${logits.size} does not match shape ${shape.contentToString()}"
     }
     val offset = logits.size - vocabularySize
     return logits.copyOfRange(offset, logits.size)

@@ -53,12 +53,15 @@ class ScratchOutDetector {
             .filter { it.id != scratch.id }
             .filter { it.bounds.touchesForScratch(scratch.bounds) }
             .filter { target ->
-                if (scratch.hasNativeStroke && target.hasNativeStroke) {
+                val targetRadius = max(2f, min(target.bounds.width, target.bounds.height) / 2f)
+                val untranslated = scratch.translationOffset == androidx.compose.ui.geometry.Offset.Zero &&
+                    target.translationOffset == androidx.compose.ui.geometry.Offset.Zero
+                if (untranslated && scratch.hasNativeStroke && target.hasNativeStroke) {
                     runCatching {
                         scratch.stroke.shape.intersects(target.stroke.shape, AffineTransform.IDENTITY, AffineTransform.IDENTITY)
-                    }.getOrDefault(false) || polylinesIntersect(scratch.points, target.points)
+                    }.getOrDefault(false) || polylinesIntersect(scratch.points, target.points, targetRadius)
                 } else {
-                    polylinesIntersect(scratch.points, target.points)
+                    polylinesIntersect(scratch.points, target.points, targetRadius)
                 }
             }
             .sortedBy { it.finishedAtMillis }
@@ -66,8 +69,38 @@ class ScratchOutDetector {
         return ScratchDecision(metrics, true, hits)
     }
 
-    private fun polylinesIntersect(pts1: List<com.axioloom.app.domain.model.InkPoint>, pts2: List<com.axioloom.app.domain.model.InkPoint>): Boolean {
-        if (pts1.size < 2 || pts2.size < 2) return false
+    private fun pointToSegmentDist(px: Float, py: Float, x1: Float, y1: Float, x2: Float, y2: Float): Double {
+        val dx = (x2 - x1).toDouble()
+        val dy = (y2 - y1).toDouble()
+        val lenSq = dx * dx + dy * dy
+        if (lenSq < 1e-12) return hypot((px - x1).toDouble(), (py - y1).toDouble())
+        val t = (((px - x1) * dx + (py - y1) * dy) / lenSq).coerceIn(0.0, 1.0)
+        return hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+    }
+
+    private fun polylinesIntersect(
+        pts1: List<com.axioloom.app.domain.model.InkPoint>,
+        pts2: List<com.axioloom.app.domain.model.InkPoint>,
+        dotRadius: Float = 4f
+    ): Boolean {
+        if (pts1.isEmpty() || pts2.isEmpty()) return false
+        if (pts2.size == 1) {
+            val dot = pts2[0]
+            val r = max(dotRadius.toDouble(), 4.0)
+            if (pts1.size == 1) return hypot((pts1[0].x - dot.x).toDouble(), (pts1[0].y - dot.y).toDouble()) <= r
+            for (i in 0 until pts1.size - 1) {
+                if (pointToSegmentDist(dot.x, dot.y, pts1[i].x, pts1[i].y, pts1[i + 1].x, pts1[i + 1].y) <= r) return true
+            }
+            return false
+        }
+        if (pts1.size == 1) {
+            val dot = pts1[0]
+            val r = max(dotRadius.toDouble(), 4.0)
+            for (j in 0 until pts2.size - 1) {
+                if (pointToSegmentDist(dot.x, dot.y, pts2[j].x, pts2[j].y, pts2[j + 1].x, pts2[j + 1].y) <= r) return true
+            }
+            return false
+        }
         for (i in 0 until pts1.size - 1) {
             val p1 = pts1[i]
             val p2 = pts1[i + 1]
@@ -84,24 +117,27 @@ class ScratchOutDetector {
         x1: Float, y1: Float, x2: Float, y2: Float,
         x3: Float, y3: Float, x4: Float, y4: Float
     ): Boolean {
-        fun ccw(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Float {
-            return (cy - ay) * (bx - ax) - (by - ay) * (cx - ax)
+        fun ccw(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Double {
+            return (cy.toDouble() - ay) * (bx.toDouble() - ax) - (by.toDouble() - ay) * (cx.toDouble() - ax)
         }
         fun onSegment(px: Float, py: Float, qx: Float, qy: Float, rx: Float, ry: Float): Boolean {
-            return qx <= maxOf(px, rx) && qx >= minOf(px, rx) &&
-                   qy <= maxOf(py, ry) && qy >= minOf(py, ry)
+            return qx <= maxOf(px, rx) + 1e-4f && qx >= minOf(px, rx) - 1e-4f &&
+                   qy <= maxOf(py, ry) + 1e-4f && qy >= minOf(py, ry) - 1e-4f
         }
+        val len1 = hypot((x2 - x1).toDouble(), (y2 - y1).toDouble())
+        val len2 = hypot((x4 - x3).toDouble(), (y4 - y3).toDouble())
+        val tol = 1e-9 * max(1.0, len1 * len2)
         val ccw1 = ccw(x1, y1, x2, y2, x3, y3)
         val ccw2 = ccw(x1, y1, x2, y2, x4, y4)
         val ccw3 = ccw(x3, y3, x4, y4, x1, y1)
         val ccw4 = ccw(x3, y3, x4, y4, x2, y2)
-        if (((ccw1 > 0f && ccw2 < 0f) || (ccw1 < 0f && ccw2 > 0f)) &&
-            ((ccw3 > 0f && ccw4 < 0f) || (ccw3 < 0f && ccw4 > 0f))) return true
+        if (((ccw1 > tol && ccw2 < -tol) || (ccw1 < -tol && ccw2 > tol)) &&
+            ((ccw3 > tol && ccw4 < -tol) || (ccw3 < -tol && ccw4 > tol))) return true
 
-        if (kotlin.math.abs(ccw1) < 1e-5f && onSegment(x1, y1, x3, y3, x2, y2)) return true
-        if (kotlin.math.abs(ccw2) < 1e-5f && onSegment(x1, y1, x4, y4, x2, y2)) return true
-        if (kotlin.math.abs(ccw3) < 1e-5f && onSegment(x3, y3, x1, y1, x4, y4)) return true
-        if (kotlin.math.abs(ccw4) < 1e-5f && onSegment(x3, y3, x2, y2, x4, y4)) return true
+        if (abs(ccw1) <= tol && onSegment(x1, y1, x3, y3, x2, y2)) return true
+        if (abs(ccw2) <= tol && onSegment(x1, y1, x4, y4, x2, y2)) return true
+        if (abs(ccw3) <= tol && onSegment(x3, y3, x1, y1, x4, y4)) return true
+        if (abs(ccw4) <= tol && onSegment(x3, y3, x2, y2, x4, y4)) return true
         return false
     }
 

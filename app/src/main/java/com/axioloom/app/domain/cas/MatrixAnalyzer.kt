@@ -41,10 +41,12 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
 
     suspend fun analyzeMatrix(rows: List<List<Double>>): MatrixAnalysisResult {
         require(rows.isNotEmpty() && rows.first().isNotEmpty()) { "Matrix cannot be empty" }
+        val cols = rows.first().size
+        require(rows.all { it.size == cols && it.all(Double::isFinite) }) { "Matrix must be rectangular with finite entries" }
         val symjaCmd = rows.joinToString(",", "{", "}") { row ->
-            row.joinToString(",", "{", "}") { it.toString() }
+            row.joinToString(",", "{", "}") { it.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1") }
         }
-        return analyzeSymjaMatrix(symjaCmd, rows.size, rows.first().size)
+        return analyzeSymjaMatrix(symjaCmd, rows.size, cols)
     }
 
     suspend fun analyzeSymjaMatrix(
@@ -110,7 +112,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             // Symja Eigenvectors returns vectors as rows, so transpose to get modal matrix P
             val pCmd = "Transpose($eigVecsRaw)"
             val pDet = cas.evalRaw("Det($pCmd)")
-            val pDetVal = cas.evalRaw("N($pDet)").replace("*10^", "e").replace("*10**", "e").trim().toDoubleOrNull()
+            val pDetVal = parseSymjaDouble(cas.evalRaw("N($pDet)"))
             val isSingular = pDet == "0" || pDet == "0.0" || (pDetVal != null && kotlin.math.abs(pDetVal) < 1e-10)
             if (!isSingular) {
                 isDiag = true
@@ -125,8 +127,8 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
 
         val steps = mutableListOf<String>()
         steps += "1. Characteristic equation: p(\\lambda) = \\det(A - \\lambda I) = $polyLatex = 0"
-        steps += "2. Eigenvalues: \\lambda \\in \\{${eigenvaluesList.joinToString(", ")}\\}"
-        steps += "3. Cayley-Hamilton Theorem: $chEquation = \\mathbf{0}"
+        steps += "2. Eigenvalues: \\lambda \\in \\{${eigenvaluesList.joinToString(", ") { SymjaCompiler.decode(it) }}\\}"
+        steps += if (chVerified) "3. Cayley-Hamilton Theorem: $chEquation = \\mathbf{0}" else "3. Cayley-Hamilton Theorem: $chEquation (unverified numerically)"
         if (chVerified && chInverse.isNotEmpty()) {
             steps += "4. Matrix inverse via Cayley-Hamilton: $chInverse"
         }
@@ -156,6 +158,26 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         )
     }
 
+    private fun hasTopLevelAddSub(s: String): Boolean {
+        var depth = 0
+        for (i in 1 until s.length) {
+            when (s[i]) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> if (depth > 0) depth--
+                '+', '-' -> if (depth == 0) return true
+            }
+        }
+        return false
+    }
+
+    private fun parseSymjaDouble(raw: String): Double? {
+        val cleaned = raw.trim()
+            .replace(Regex("""\*10\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*10\*\*(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+        return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
     private fun formatCharacteristicPolynomialFromCoeffs(coeffs: List<String>): String {
         if (coeffs.isEmpty()) return "\\lambda"
         val parts = mutableListOf<String>()
@@ -169,16 +191,18 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                 else -> "\\lambda^$k"
             }
             val cClean = if (c.endsWith(".0")) c.substringBefore(".0") else c
-            val isNegative = (cVal != null && cVal < 0) || cClean.startsWith("-")
-            val absC = if (cClean.startsWith("-")) cClean.substring(1).trim() else cClean
+            val compound = hasTopLevelAddSub(cClean)
+            val isNegative = !compound && ((cVal != null && cVal < 0) || cClean.startsWith("-"))
+            val absC = if (isNegative && cClean.startsWith("-")) cClean.substring(1).trim() else cClean
+            val wrapped = if (compound) "($cClean)" else cClean
             if (parts.isEmpty()) {
-                if (varTerm.isEmpty()) parts += cClean
+                if (varTerm.isEmpty()) parts += wrapped
                 else if (cClean == "1") parts += varTerm
                 else if (cClean == "-1") parts += "-$varTerm"
-                else parts += "$cClean$varTerm"
+                else parts += "$wrapped$varTerm"
             } else {
                 if (!isNegative) {
-                    val coeffStr = if (varTerm.isEmpty()) cClean else if (cClean == "1") "" else cClean
+                    val coeffStr = if (varTerm.isEmpty()) wrapped else if (cClean == "1") "" else wrapped
                     parts += "+ $coeffStr$varTerm".trim()
                 } else {
                     val coeffStr = if (varTerm.isEmpty()) absC else if (absC == "1") "" else absC
@@ -211,7 +235,8 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             }
             val sumExpr = terms.joinToString(" + ")
             val evalZero = cas.evalRaw("Simplify(Total(Flatten(Abs($sumExpr))))")
-            val isZero = evalZero == "0" || evalZero == "0.0"
+            val evalZeroNum = parseSymjaDouble(cas.evalRaw("N($evalZero)"))
+            val isZero = evalZero == "0" || evalZero == "0.0" || (evalZeroNum != null && kotlin.math.abs(evalZeroNum) < 1e-9)
 
             val eqParts = mutableListOf<String>()
             for (k in coeffs.indices.reversed()) {
@@ -242,8 +267,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             val chEq = if (eqParts.isNotEmpty()) eqParts.joinToString(" ") else "p(A)"
 
             val c0Str = coeffs.firstOrNull()?.trim() ?: "0"
-            val c0NumRaw = cas.evalRaw("N($c0Str)").replace("*10^", "e").replace("*10**", "e").trim()
-            val c0Val = c0NumRaw.toDoubleOrNull()
+            val c0Val = parseSymjaDouble(cas.evalRaw("N($c0Str)"))
             val detIsZero = detLatex == "0" || detLatex == "0.0"
             val chInv = if (c0Val != null && kotlin.math.abs(c0Val) > 1e-12 && !detIsZero) {
                 val invParts = mutableListOf<String>()
@@ -331,7 +355,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
     }
 
     private fun parseSymjaNumericList(raw: String): List<Double> {
-        return parseSymjaList(raw).mapNotNull { it.toDoubleOrNull() }
+        return parseSymjaList(raw).mapNotNull { parseSymjaDouble(it) }
     }
 
     private fun parseSymja2DList(raw: String): List<List<String>> {

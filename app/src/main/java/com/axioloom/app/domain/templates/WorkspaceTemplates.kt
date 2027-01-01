@@ -35,7 +35,7 @@ object WorkspaceTemplates {
             TemplateBlockSpec(latex = "a = 2", bounds = Rect(80f, 80f, 240f, 140f)),
             TemplateBlockSpec(latex = "f(x) = x^3 - 3*x", bounds = Rect(80f, 180f, 380f, 250f)),
             TemplateBlockSpec(latex = "\\int_{0}^{a} f(x) d x =", bounds = Rect(80f, 290f, 420f, 370f)),
-            TemplateBlockSpec(latex = "f'(c) = 1", bounds = Rect(80f, 410f, 300f, 480f))
+            TemplateBlockSpec(latex = "3*c^2 - 3 = 1", bounds = Rect(80f, 410f, 300f, 480f))
         )
     )
 
@@ -110,7 +110,7 @@ object WorkspaceTemplates {
                 revision = 0L,
                 recognizedLatex = spec.latex,
                 displayMode = spec.displayMode,
-                status = BlockStatus.Ready
+                status = BlockStatus.Dirty
             )
             blocks += block
         }

@@ -22,8 +22,10 @@
 # 1. Microsoft ONNX Runtime Mobile
 -keep class ai.onnxruntime.** { *; }
 
-# 2. Symja / MathEclipse Computer Algebra System
+# 2. Symja / MathEclipse Computer Algebra System & transitive reflection deps
 -keep class org.matheclipse.** { *; }
+-keep class org.apfloat.** { *; }
+-keep class org.jgrapht.** { *; }
 
 # 3. Hipparchus Math Library
 -keep class org.hipparchus.** { *; }

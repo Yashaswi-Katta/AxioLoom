@@ -22,6 +22,7 @@ data class BeamHypothesis(
     val pendingMandatoryGroups: Int = 0,
     val insideFraction: Boolean = false,
     val fractionPart: Int = 0,
+    val fractionBaseDepth: Int = -1,
     val numeratorHasD: Boolean = false
 ) {
     fun lengthPenalizedScore(alpha: Double = 0.6): Double {
@@ -121,7 +122,7 @@ class ConstrainedBeamDecoder(
         }
 
         // 3. Mask <eos> while braces are open, environments are unclosed, or pending mandatory groups remain
-        val forceClose = (stepIndex >= maxSequenceLength - hyp.braceDepth - hyp.envStack.size)
+        val forceClose = (stepIndex >= maxSequenceLength - 1 - hyp.braceDepth - hyp.envStack.size)
         if (!forceClose) {
             if (hyp.braceDepth > 0 || hyp.envStack.isNotEmpty() || hyp.pendingMandatoryGroups > 0) {
                 if (endId < mask.size) mask[endId] = true
@@ -164,7 +165,14 @@ class ConstrainedBeamDecoder(
         val tokenText = vocabulary.tokenFor(tokenId)
         var newInsideFraction = hyp.insideFraction
         var newFractionPart = hyp.fractionPart
+        var newFractionBaseDepth = hyp.fractionBaseDepth
         var newNumHasD = hyp.numeratorHasD
+
+        val prevToken = hyp.tokens.lastOrNull()
+        val prevWasUnbracedOp = prevToken != null && prevToken in nonGroupPredecessors
+        if (prevWasUnbracedOp && tokenId != openBraceId && newPendingGroups > 0) {
+            newPendingGroups--
+        }
 
         if (tokenText in setOf("\\frac", "\\dfrac", "\\tfrac")) {
             newPendingGroups += 2
@@ -172,6 +180,7 @@ class ConstrainedBeamDecoder(
             if (!newInsideFraction) {
                 newInsideFraction = true
                 newFractionPart = 0
+                newFractionBaseDepth = newBraceDepth
                 newNumHasD = false
             }
         } else if (tokenText in setOf("\\sqrt", "_", "^")) {
@@ -182,21 +191,23 @@ class ConstrainedBeamDecoder(
             newBraceDepth++
             if (newPendingGroups > 0) newPendingGroups--
             if (newInsideFraction) {
-                if (newFractionPart == 0) {
+                if (newFractionPart == 0 && newBraceDepth == newFractionBaseDepth + 1) {
                     newFractionPart = 1 // Numerator started
-                } else if (newFractionPart == 1 && newBraceDepth == 1) {
+                } else if (newFractionPart == 1 && newBraceDepth == newFractionBaseDepth + 1) {
                     newFractionPart = 2 // Denominator started
                 }
             }
         } else if (tokenId == closeBraceId) {
-            if (newInsideFraction && newBraceDepth == 1 && newFractionPart == 2) {
+            if (newInsideFraction && newBraceDepth == newFractionBaseDepth + 1 && newFractionPart == 2) {
                 newInsideFraction = false
                 newFractionPart = 0
+                newFractionBaseDepth = -1
+                newNumHasD = false
             }
             newBraceDepth = (newBraceDepth - 1).coerceAtLeast(0)
         }
 
-        if (newInsideFraction && newFractionPart == 1 && (tokenText == "d" || tokenText == "\\partial")) {
+        if (newInsideFraction && newFractionPart == 1 && newBraceDepth == newFractionBaseDepth + 1 && (tokenText == "d" || tokenText == "\\partial")) {
             newNumHasD = true
         }
 
@@ -220,6 +231,7 @@ class ConstrainedBeamDecoder(
             pendingMandatoryGroups = newPendingGroups,
             insideFraction = newInsideFraction,
             fractionPart = newFractionPart,
+            fractionBaseDepth = newFractionBaseDepth,
             numeratorHasD = newNumHasD
         )
     }
@@ -243,19 +255,16 @@ class ConstrainedBeamDecoder(
                 continue
             }
 
-            val logits = logitsPerBeam[bIndex]
+            val rawLogits = logitsPerBeam[bIndex]
             val mask = computeSyntaxMask(hyp, stepIndex, maxSequenceLength)
+            // Apply differential 'd'/'\partial' bias to logits BEFORE logSoftmax so probabilities stay normalized <= 0.0
+            val logits = if (hyp.insideFraction && hyp.fractionPart == 2 && hyp.numeratorHasD && hyp.tokens.isNotEmpty() && hyp.tokens.last() == openBraceId) {
+                rawLogits.copyOf().also { copy ->
+                    if (dId != null && dId < copy.size && copy[dId].isFinite()) copy[dId] += 0.8f
+                    if (partialId != null && partialId < copy.size && copy[partialId].isFinite()) copy[partialId] += 0.8f
+                }
+            } else rawLogits
             val logProbs = logSoftmax(logits, mask)
-
-            // Only boost differential 'd'/'\partial' in denominator when numerator already began with a differential
-            if (hyp.insideFraction && hyp.fractionPart == 2 && hyp.numeratorHasD && hyp.tokens.isNotEmpty() && hyp.tokens.last() == openBraceId) {
-                if (dId != null && dId < logProbs.size && logProbs[dId].isFinite()) {
-                    logProbs[dId] += 0.8
-                }
-                if (partialId != null && partialId < logProbs.size && logProbs[partialId].isFinite()) {
-                    logProbs[partialId] += 0.8
-                }
-            }
 
             val cov = coveragePerBeam.getOrNull(bIndex)
 

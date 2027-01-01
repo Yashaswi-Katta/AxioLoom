@@ -43,7 +43,7 @@ object StepDerivationEngine {
 
         // Step 2: Variable Substitution / Context (if referenced symbols exist in bindings)
         val referenced = intent.referencedSymbols
-        val boundSubstitutions = referenced.filter { it.name in bindings.values }
+        val boundSubstitutions = referenced.filter { it.kind == SymbolKey.Kind.VALUE && it.name in bindings.values }
         if (boundSubstitutions.isNotEmpty()) {
             val subText = boundSubstitutions.joinToString(", ") { key ->
                 val boundVal = bindings.values[key.name]
@@ -90,9 +90,11 @@ object StepDerivationEngine {
         }
         if (funcToCheck != null) {
             try {
-                val varName = SymjaCompiler.encode(funcToCheck.first.second)
+                val rawVar = funcToCheck.first.second
+                val varName = SymjaCompiler.encode(rawVar)
                 val bodyExpr = funcToCheck.second
-                val bodyCompiled = SymjaCompiler.expression(bodyExpr, bindings)
+                val bodyBindings = BindingSnapshot(values = bindings.values - rawVar, functions = bindings.functions)
+                val bodyCompiled = SymjaCompiler.expression(bodyExpr, bodyBindings)
                 val rawA = (bindings.values["a"] as? MathExpr.Number)?.value?.toDoubleOrNull() ?: 2.0
                 val (intervalA, intervalB) = when {
                     rawA > 0.0 -> 0.0 to rawA
@@ -101,13 +103,13 @@ object StepDerivationEngine {
                 }
                 val lagrange = CalculusTheoremAnalyzer(cas).verifyLagrange(bodyCompiled.command, varName, intervalA, intervalB)
                 if (lagrange.isValid && lagrange.rootsC.isNotEmpty()) {
-                    val rootsStr = lagrange.rootsC.joinToString(", ") { String.format(Locale.US, "%.4f", it) }
-                    steps.add(DerivationStep("Lagrange Mean Value Theorem [$intervalA, $intervalB]", "f'($rootsStr) = ${lagrange.secantSlopeLatex}"))
+                    val rootsStr = lagrange.rootsC.joinToString(", ") { "f'(${String.format(Locale.US, "%.4f", it)})" }
+                    steps.add(DerivationStep("Lagrange Mean Value Theorem [$intervalA, $intervalB]", "$rootsStr = ${lagrange.secantSlopeLatex}"))
                 }
                 val rolles = CalculusTheoremAnalyzer(cas).verifyRolles(bodyCompiled.command, varName, intervalA, intervalB)
                 if (rolles.isValid && rolles.rootsC.isNotEmpty()) {
-                    val rootsStr = rolles.rootsC.joinToString(", ") { String.format(Locale.US, "%.4f", it) }
-                    steps.add(DerivationStep("Rolle's Theorem [$intervalA, $intervalB]", "f'($rootsStr) = 0"))
+                    val rootsStr = rolles.rootsC.joinToString(", ") { "f'(${String.format(Locale.US, "%.4f", it)})" }
+                    steps.add(DerivationStep("Rolle's Theorem [$intervalA, $intervalB]", "$rootsStr = 0"))
                 }
             } catch (_: Exception) {}
         }
@@ -177,12 +179,15 @@ object StepDerivationEngine {
             is MathExpr.Integral -> {
                 if (expr.lower != null && expr.upper != null) {
                     try {
-                        val bodyCompiled = SymjaCompiler.expression(expr.body, bindings)
+                        val bodyBindings = BindingSnapshot(values = bindings.values - expr.variable, functions = bindings.functions)
+                        val bodyCompiled = SymjaCompiler.expression(expr.body, bodyBindings)
                         val encodedVar = SymjaCompiler.encode(expr.variable)
                         val indefCommand = "Integrate(${bodyCompiled.command}, $encodedVar)"
                         val antiderivLatex = cas.evalCommandToLatex(indefCommand, bodyCompiled.latexAliases)
-                        val lowerLatex = cas.evalCommandToLatex(SymjaCompiler.expression(expr.lower, bindings).command)
-                        val upperLatex = cas.evalCommandToLatex(SymjaCompiler.expression(expr.upper, bindings).command)
+                        val lowerCompiled = SymjaCompiler.expression(expr.lower, bindings)
+                        val upperCompiled = SymjaCompiler.expression(expr.upper, bindings)
+                        val lowerLatex = cas.evalCommandToLatex(lowerCompiled.command, lowerCompiled.latexAliases)
+                        val upperLatex = cas.evalCommandToLatex(upperCompiled.command, upperCompiled.latexAliases)
                         steps.add(DerivationStep("Antiderivative Evaluation [F(x)]_a^b", "\\left[ $antiderivLatex \\right]_{$lowerLatex}^{$upperLatex}"))
                     } catch (_: Exception) {}
                 }
@@ -199,14 +204,16 @@ object StepDerivationEngine {
             }
             is MathExpr.LaplaceTransform -> {
                 try {
-                    val innerCompiled = SymjaCompiler.expression(expr.expr, bindings)
+                    val innerBindings = BindingSnapshot(values = bindings.values - expr.timeVar, functions = bindings.functions)
+                    val innerCompiled = SymjaCompiler.expression(expr.expr, innerBindings)
                     val kernelLatex = cas.evalCommandToLatex(innerCompiled.command, innerCompiled.latexAliases)
                     steps.add(DerivationStep("Laplace Integral Definition", "\\int_{0}^{\\infty} \\left( $kernelLatex \\right) e^{-${expr.freqVar} ${expr.timeVar}} \\, d${expr.timeVar}"))
                 } catch (_: Exception) {}
             }
             is MathExpr.InverseLaplaceTransform -> {
                 try {
-                    val innerCompiled = SymjaCompiler.expression(expr.expr, bindings)
+                    val innerBindings = BindingSnapshot(values = bindings.values - expr.freqVar, functions = bindings.functions)
+                    val innerCompiled = SymjaCompiler.expression(expr.expr, innerBindings)
                     val encodedFreq = SymjaCompiler.encode(expr.freqVar)
                     val decompCmd = "Apart(${innerCompiled.command}, $encodedFreq)"
                     val origLatex = cas.evalCommandToLatex(innerCompiled.command, innerCompiled.latexAliases)
@@ -236,8 +243,9 @@ object StepDerivationEngine {
         steps: MutableList<DerivationStep>
     ) {
         try {
-            val lhsCompiled = SymjaCompiler.expression(intent.lhs, bindings)
-            val rhsCompiled = SymjaCompiler.expression(intent.rhs, bindings)
+            val solveBindings = BindingSnapshot(values = bindings.values - intent.targetVar, functions = bindings.functions)
+            val lhsCompiled = SymjaCompiler.expression(intent.lhs, solveBindings)
+            val rhsCompiled = SymjaCompiler.expression(intent.rhs, solveBindings)
             val factorCmd = "Factor((${lhsCompiled.command}) - (${rhsCompiled.command}))"
             val factoredLatex = cas.evalCommandToLatex(factorCmd, lhsCompiled.latexAliases + rhsCompiled.latexAliases)
             if (factoredLatex.isNotBlank()) {

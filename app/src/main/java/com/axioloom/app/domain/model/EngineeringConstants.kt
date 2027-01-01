@@ -13,37 +13,39 @@ object EngineeringConstants {
      */
     fun expandSiSuffixes(latex: String): String {
         var clean = latex
-        // Strip common engineering unit symbols that don't affect scalar CAS math
-        clean = clean.replace(Regex("""\\(?:text|mathrm)\s*\{\s*(?:Hz|hz|F|H|s|sec|V|v|A|a|W|w|Ohm|ohm|\\Omega)\s*\}"""), "")
-            .replace(Regex("""(?<=[0-9])\s*(?:Hz|hz|\\Omega)\b"""), "")
+        // 1. Expand compound wrapped prefix+unit tokens first (e.g., 10\text{kHz}, 100\text{nF}, 4.7\text{k}\Omega)
+        val unitGroup = """(?:Hz|hz|F|H|s|sec|V|v|A|a|W|w|m|Ohm|ohm|\\Omega)"""
+        clean = clean.replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
 
-        // Map SI multipliers:
-        // G -> 10^9
-        // M -> 10^6
-        // k -> 10^3
-        // m -> 10^-3
-        // \mu or u -> 10^-6
-        // n -> 10^-9
-        // p -> 10^-12
+        // 2. Expand \mu BEFORE stripping \text{m} / units
+        clean = clean.replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\mu\b""")) { "(${it.groupValues[1]} * 10^-6)" }
 
-        // First handle \text{...} or \mathrm{...} wrapped prefixes
-        clean = clean.replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
-            // Handle \mu command directly: 10\mu
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\mu\b""")) { "(${it.groupValues[1]} * 10^-6)" }
-            // Handle bare SI characters immediately adjacent to numbers: e.g. 4.7k, 100m, 10u, 2.4G, 100n, 22p
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)G(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^9)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)M(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^6)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)k(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^3)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)m(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^-3)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)u(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^-6)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)n(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^-9)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)p(?![a-zA-Z0-9_\(])""")) { "(${it.groupValues[1]} * 10^-12)" }
+        // 3. Expand \text{...} or \mathrm{...} wrapped prefixes
+        clean = clean.replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
+            // 4. Bare SI characters immediately adjacent to standalone numbers (avoiding e-3m, x^2m, 2k\pi, x_{2k})
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)G(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)M(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)k(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)m(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)u(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)n(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)p(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-12)" }
+
+        // 5. Strip trailing unit tokens only when preceded by a number or expanded multiplier closing ')'
+        clean = clean.replace(Regex("""(?<=[0-9\)])\s*\\(?:text|mathrm)\s*\{\s*(?:Hz|hz|F|H|s|sec|V|v|A|a|W|w|m|Ohm|ohm|\\Omega)\s*\}"""), "")
+            .replace(Regex("""(?<=[0-9\)])\s*(?:Hz|hz|\\Omega)(?![a-zA-Z])"""), "")
 
         return clean
     }

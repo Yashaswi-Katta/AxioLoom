@@ -40,12 +40,12 @@ object FastPlotEvaluator {
         }
         is MathExpr.Symbol -> params[expr.name] ?: bindings[expr.name] ?: Double.NaN
         is MathExpr.Unary -> {
-            val v = evaluate(expr.value, params, bindings, functions, depth)
+            val v = evaluate(expr.value, params, bindings, functions, depth + 1)
             if (expr.negative) -v else v
         }
         is MathExpr.Binary -> {
-            val left = evaluate(expr.left, params, bindings, functions, depth)
-            val right = evaluate(expr.right, params, bindings, functions, depth)
+            val left = evaluate(expr.left, params, bindings, functions, depth + 1)
+            val right = evaluate(expr.right, params, bindings, functions, depth + 1)
             if (left.isNaN() || right.isNaN()) Double.NaN else when (expr.op) {
                 MathExpr.Op.ADD -> left + right
                 MathExpr.Op.SUBTRACT -> left - right
@@ -56,11 +56,17 @@ object FastPlotEvaluator {
                     if (left < 0.0 && !isIntExp) Double.NaN
                     else left.pow(right)
                 }
-                MathExpr.Op.PARALLEL -> if (left + right == 0.0) Double.NaN else (left * right) / (left + right)
+                MathExpr.Op.PARALLEL -> when {
+                    left.isInfinite() && right.isInfinite() -> if (left == right) left else Double.NaN
+                    left.isInfinite() -> right
+                    right.isInfinite() -> left
+                    left + right == 0.0 -> Double.NaN
+                    else -> (left * right) / (left + right)
+                }
             }
         }
         is MathExpr.Builtin -> {
-            val arg = if (expr.arguments.isNotEmpty()) evaluate(expr.arguments[0], params, bindings, functions, depth) else Double.NaN
+            val arg = if (expr.arguments.isNotEmpty()) evaluate(expr.arguments[0], params, bindings, functions, depth + 1) else Double.NaN
             if (arg.isNaN()) Double.NaN else when (expr.function) {
                 MathExpr.Function.SIN -> sin(arg)
                 MathExpr.Function.COS -> cos(arg)
@@ -76,10 +82,17 @@ object FastPlotEvaluator {
                 MathExpr.Function.SQRT -> if (arg >= 0.0) sqrt(arg) else Double.NaN
                 MathExpr.Function.ABS -> abs(arg)
                 MathExpr.Function.FACTORIAL -> factorial(arg)
-                MathExpr.Function.RE -> arg
-                MathExpr.Function.IM -> 0.0
-                MathExpr.Function.CONJUGATE -> arg
-                MathExpr.Function.ARG -> if (arg >= 0.0) 0.0 else Math.PI
+                MathExpr.Function.RE,
+                MathExpr.Function.IM,
+                MathExpr.Function.CONJUGATE,
+                MathExpr.Function.ARG -> {
+                    val hasComplex = expr.arguments.any(::containsComplexNode)
+                    if (hasComplex) Double.NaN else when (expr.function) {
+                        MathExpr.Function.RE, MathExpr.Function.CONJUGATE -> arg
+                        MathExpr.Function.IM -> 0.0
+                        else -> if (arg >= 0.0) 0.0 else Math.PI
+                    }
+                }
                 MathExpr.Function.UNIT_STEP -> if (arg >= 0.0) 1.0 else 0.0
                 MathExpr.Function.DIRAC_DELTA -> if (abs(arg) < 1e-9) Double.POSITIVE_INFINITY else 0.0
                 MathExpr.Function.DET,
@@ -98,18 +111,20 @@ object FastPlotEvaluator {
                 val funcDef = functions[expr.function]
                 if (funcDef != null && expr.arguments.size == funcDef.params.size) {
                     val evaluatedArgs = expr.arguments.map { evaluate(it, params, bindings, functions, depth + 1) }
-                    val localBindings = bindings + funcDef.params.zip(evaluatedArgs).toMap()
-                    evaluate(funcDef.body, params, localBindings, functions, depth + 1)
+                    val localBindings = bindings + params + funcDef.params.zip(evaluatedArgs).toMap()
+                    evaluate(funcDef.body, emptyMap(), localBindings, functions, depth + 1)
+                } else if (expr.arguments.size == 1) {
+                    val arg = evaluate(expr.arguments[0], params, bindings, functions, depth + 1)
+                    (params[expr.function] ?: bindings[expr.function])?.let { it * arg } ?: Double.NaN
                 } else {
-                    val arg = if (expr.arguments.isNotEmpty()) evaluate(expr.arguments[0], params, bindings, functions, depth + 1) else Double.NaN
-                    bindings[expr.function]?.let { it * arg } ?: Double.NaN
+                    Double.NaN
                 }
             }
         }
-        is MathExpr.TaylorSeries -> evaluate(expr.body, params, bindings, functions, depth)
+        is MathExpr.TaylorSeries -> Double.NaN
         is MathExpr.Relational -> {
-            val l = evaluate(expr.left, params, bindings, functions, depth)
-            val r = evaluate(expr.right, params, bindings, functions, depth)
+            val l = evaluate(expr.left, params, bindings, functions, depth + 1)
+            val r = evaluate(expr.right, params, bindings, functions, depth + 1)
             if (l.isNaN() || r.isNaN()) Double.NaN else {
                 val holds = when (expr.op) {
                     MathExpr.RelOp.LT -> l < r
@@ -125,14 +140,16 @@ object FastPlotEvaluator {
         is MathExpr.Otherwise -> 1.0
         is MathExpr.Piecewise -> {
             var result = Double.NaN
+            var matched = false
             for (branch in expr.branches) {
-                val cond = evaluate(branch.condition, params, bindings, functions, depth)
+                val cond = evaluate(branch.condition, params, bindings, functions, depth + 1)
                 if (!cond.isNaN() && cond > 0.5) {
-                    result = evaluate(branch.value, params, bindings, functions, depth)
+                    result = evaluate(branch.value, params, bindings, functions, depth + 1)
+                    matched = true
                     break
                 }
             }
-            if (result.isNaN()) evaluate(expr.defaultExpr, params, bindings, functions, depth) else result
+            if (!matched) evaluate(expr.defaultExpr, params, bindings, functions, depth + 1) else result
         }
         is MathExpr.Phasor,
         is MathExpr.Integral,
@@ -157,7 +174,17 @@ object FastPlotEvaluator {
         is MathExpr.IndexedSequence -> Double.NaN
     }
 
+    private fun containsComplexNode(expr: MathExpr): Boolean = when (expr) {
+        MathExpr.Constant.I, is MathExpr.Phasor -> true
+        is MathExpr.Unary -> containsComplexNode(expr.value)
+        is MathExpr.Binary -> containsComplexNode(expr.left) || containsComplexNode(expr.right)
+        is MathExpr.Builtin -> expr.arguments.any(::containsComplexNode)
+        is MathExpr.Call -> expr.arguments.any(::containsComplexNode)
+        else -> false
+    }
+
     private fun factorial(value: Double): Double {
+        if (!value.isFinite()) return Double.NaN
         val n = value.roundToInt()
         if (abs(value - n) > 1e-9 || n < 0 || n > 20) return Double.NaN
         var result = 1.0
@@ -202,13 +229,15 @@ object FastPlotEvaluator {
         expr: MathExpr,
         paramName: String = "theta",
         sampleCount: Int = 360,
-        bindings: Map<String, Double> = emptyMap()
+        bindings: Map<String, Double> = emptyMap(),
+        functions: Map<String, MathIntent.FunctionDef> = emptyMap()
     ): List<Pair<Double, Double>> {
+        require(sampleCount >= 1)
         val step = (2.0 * Math.PI) / sampleCount
         val result = ArrayList<Pair<Double, Double>>(sampleCount + 1)
         for (i in 0..sampleCount) {
             val theta = i * step
-            val r = evaluate(expr, mapOf(paramName to theta, "theta" to theta, "t" to theta), bindings)
+            val r = evaluate(expr, mapOf(paramName to theta), bindings, functions)
             val x = if (r.isFinite()) r * cos(theta) else Double.NaN
             val y = if (r.isFinite()) r * sin(theta) else Double.NaN
             result.add(x to y)
@@ -226,14 +255,16 @@ object FastPlotEvaluator {
         tMin: Double = 0.0,
         tMax: Double = 2.0 * Math.PI,
         sampleCount: Int = 200,
-        bindings: Map<String, Double> = emptyMap()
+        bindings: Map<String, Double> = emptyMap(),
+        functions: Map<String, MathIntent.FunctionDef> = emptyMap()
     ): List<Pair<Double, Double>> {
+        require(sampleCount >= 1)
         val step = (tMax - tMin) / sampleCount
         val result = ArrayList<Pair<Double, Double>>(sampleCount + 1)
         for (i in 0..sampleCount) {
             val t = tMin + i * step
-            val x = evaluate(xExpr, mapOf(paramName to t), bindings)
-            val y = evaluate(yExpr, mapOf(paramName to t), bindings)
+            val x = evaluate(xExpr, mapOf(paramName to t), bindings, functions)
+            val y = evaluate(yExpr, mapOf(paramName to t), bindings, functions)
             result.add(x to y)
         }
         return result

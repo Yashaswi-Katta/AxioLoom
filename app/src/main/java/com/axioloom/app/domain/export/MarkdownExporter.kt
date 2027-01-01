@@ -34,8 +34,8 @@ object MarkdownExporter {
             val aCenterY = (a.bounds.top + a.bounds.bottom) / 2f
             val bCenterY = (b.bounds.top + b.bounds.bottom) / 2f
 
-            val aBand = (aCenterY / bandHeight).toInt()
-            val bBand = (bCenterY / bandHeight).toInt()
+            val aBand = kotlin.math.floor(aCenterY / bandHeight).toInt()
+            val bBand = kotlin.math.floor(bCenterY / bandHeight).toInt()
 
             if (aBand != bBand) {
                 aBand.compareTo(bBand)
@@ -96,7 +96,9 @@ object MarkdownExporter {
             sb.appendLine("| Symbol | Definition | Evaluated Value |")
             sb.appendLine("| :--- | :--- | :--- |")
             for ((sym, defn, eval) in definedSymbols) {
-                sb.appendLine("| `$sym` | `$defn` | `$eval` |")
+                val safeDef = defn.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+                val safeEval = eval.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+                sb.appendLine("| `$sym` | `$safeDef` | `$safeEval` |")
             }
             sb.appendLine()
         }
@@ -109,15 +111,17 @@ object MarkdownExporter {
             sb.appendLine("_No equations in workspace._")
         } else {
             for (block in sortedBlocks) {
-                val latex = block.recognizedLatex ?: continue
+                val latex = block.recognizedLatex?.trim()
+                if (latex.isNullOrBlank()) continue
                 val result = graph.blocks[block.id]?.result ?: block.result
 
                 sb.appendLine("$$")
                 sb.appendLine(latex)
                 sb.appendLine("$$")
                 if (result != null) {
-                    val resultText = if (result.latex.isNotBlank()) result.latex else com.axioloom.app.domain.model.SymjaCompiler.decode(result.expression)
-                    sb.appendLine("$\\implies $resultText$")
+                    val resultText = (if (result.latex.isNotBlank()) result.latex else com.axioloom.app.domain.model.SymjaCompiler.decode(result.expression))
+                        .replace("\r", " ").replace("\n", " ").trim()
+                    if (resultText.isNotEmpty()) sb.appendLine("$\\implies $resultText$")
                 }
                 sb.appendLine()
             }

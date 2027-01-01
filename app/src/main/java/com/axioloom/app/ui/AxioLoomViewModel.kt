@@ -99,10 +99,26 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     val pages: StateFlow<List<NotebookPageMeta>> = mutablePages.asStateFlow()
     val currentPage: StateFlow<NotebookPageMeta?> = mutableCurrentPage.asStateFlow()
     val isHmerNeuralReady = MutableStateFlow(false)
+    private val mutableIsCustomModelActive = MutableStateFlow(false)
+    val isCustomModelActive: StateFlow<Boolean> = mutableIsCustomModelActive.asStateFlow()
+    private val mutableExternalModelStatus = MutableStateFlow(
+        com.axioloom.app.ml.hmer.ExternalModelStatus(
+            hasCustomModel = false,
+            activeSource = com.axioloom.app.ml.hmer.ActiveModelSource.BUNDLED
+        )
+    )
+    val externalModelStatus: StateFlow<com.axioloom.app.ml.hmer.ExternalModelStatus> = mutableExternalModelStatus.asStateFlow()
+    private val mutableCustomPrototypes = MutableStateFlow<List<com.axioloom.app.ml.hmer.SymbolPrototype>>(emptyList())
+    val customPrototypes: StateFlow<List<com.axioloom.app.ml.hmer.SymbolPrototype>> = mutableCustomPrototypes.asStateFlow()
 
-    private var autoSaveJob: Job? = null
+    @Volatile private var autoSaveJob: Job? = null
+    private val autoSaveLock = Any()
+    private val workspaceEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private lateinit var warmupJob: Job
     private val pageMutex = Mutex()
+    private val eraseMutex = Mutex()
+    private val modelMutex = Mutex()
+    private val constantsMutex = Mutex()
 
     private val coordinator = HmerRecognitionCoordinator(
         scope = viewModelScope,
@@ -122,6 +138,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 cas.warmUp()
                 val avail = hmerEngine.open()
                 isHmerNeuralReady.value = avail is com.axioloom.app.ml.hmer.HmerAvailability.Ready
+                mutableIsCustomModelActive.value = hmerEngine.isCustomModelActive()
+                mutableExternalModelStatus.value = externalModelManager.getStatus()
+                mutableCustomPrototypes.value = prototypeClassifier.getPrototypes().filter { it.isCustom }
                 mutableWarmupError.value = null
             } catch (failure: Throwable) {
                 mutableWarmupError.value = failure.message ?: "Offline CAS warm-up failed"
@@ -176,16 +195,36 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
         mutableCanRedo.value = historyManager.canRedo
     }
 
-    private fun scheduleAutoSave() {
+    private fun cancelAutoSave() = synchronized(autoSaveLock) {
         autoSaveJob?.cancel()
+        autoSaveJob = null
+    }
+
+    private fun cancelSliderJobs() {
+        scrubSequence.incrementAndGet()
+        sliderScrubJob?.cancel()
+        sliderScrubJob = null
+        sliderCommitJob?.cancel()
+        sliderCommitJob = null
+        mutableFastNumericOverrides.value = emptyMap()
+    }
+
+    private fun scheduleAutoSave() = synchronized(autoSaveLock) {
+        autoSaveJob?.cancel()
+        val expectedEpoch = workspaceEpoch.get()
         autoSaveJob = viewModelScope.launch(Dispatchers.IO) {
             delay(1000L)
-            val currentId = mutableCurrentPage.value?.id
-            if (currentId != null) {
-                notebookRepo.savePage(currentId, mutableInkWorkspace.value)
+            pageMutex.withLock {
+                ensureActive()
+                if (workspaceEpoch.get() != expectedEpoch) return@withLock
+                val currentId = mutableCurrentPage.value?.id ?: return@withLock
+                val snapshot = mutableInkWorkspace.value
+                notebookRepo.savePage(currentId, snapshot)
                 val allPages = notebookRepo.listPages()
                 mutablePages.value = allPages
-                mutableCurrentPage.value = allPages.firstOrNull { it.id == currentId }
+                if (mutableCurrentPage.value?.id == currentId) {
+                    mutableCurrentPage.value = allPages.firstOrNull { it.id == currentId }
+                }
             }
         }
     }
@@ -275,10 +314,11 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
     fun moveBlock(blockId: UUID, deltaWorld: Offset) {
         if (deltaWorld.x == 0f && deltaWorld.y == 0f) return
-        val targetBlock = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId } ?: return
-        val blockStrokeIds = targetBlock.strokeIds
-
+        var moved = false
         mutableInkWorkspace.update { state ->
+            val targetBlock = state.blocks.firstOrNull { it.id == blockId } ?: return@update state
+            moved = true
+            val blockStrokeIds = targetBlock.strokeIds
             val updatedBlocks = state.blocks.map { block ->
                 if (block.id == blockId) {
                     val translatedStrokes = block.strokes.map { it.translate(deltaWorld.x, deltaWorld.y) }
@@ -303,7 +343,7 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             }
             state.copy(strokes = updatedStrokes, blocks = updatedBlocks, version = state.version + 1)
         }
-        scheduleAutoSave()
+        if (moved) scheduleAutoSave()
     }
 
     fun toggleBlockDisplayMode(blockId: UUID) {
@@ -359,12 +399,15 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
         val next = !mutablePhysicalConstantsEnabled.value
         mutablePhysicalConstantsEnabled.value = next
         viewModelScope.launch {
-            if (next) {
-                graph.setGlobalConstants(com.axioloom.app.domain.model.EngineeringConstants.getPhysicalConstantsBindings())
-            } else {
-                graph.setGlobalConstants(emptyMap())
+            constantsMutex.withLock {
+                val desired = mutablePhysicalConstantsEnabled.value
+                if (desired) {
+                    graph.setGlobalConstants(com.axioloom.app.domain.model.EngineeringConstants.getPhysicalConstantsBindings())
+                } else {
+                    graph.setGlobalConstants(emptyMap())
+                }
+                scheduleAutoSave()
             }
-            scheduleAutoSave()
         }
     }
 
@@ -392,7 +435,8 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                         version = state.version + 1
                     )
                 }
-                graph.upsert(blockId, transpiled.intent, block.transform)
+                val liveBlock = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId } ?: return@launch
+                graph.upsert(blockId, transpiled.intent, liveBlock.transform)
                 scheduleAutoSave()
             } catch (failure: Throwable) {
                 mutableInputError.value = failure.message ?: "Could not solve for $targetVar"
@@ -406,6 +450,7 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     private val scrubSequence = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun onParameterSliderScrub(varName: String, value: Double) {
+        sliderCommitJob?.cancel()
         val ticket = scrubSequence.incrementAndGet()
         sliderScrubJob?.cancel()
         sliderScrubJob = viewModelScope.launch(Dispatchers.Default) {
@@ -422,83 +467,123 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onParameterSliderRelease(blockId: UUID, varName: String, value: Double) {
+        val epoch = workspaceEpoch.get()
         sliderCommitJob?.cancel()
-        sliderCommitJob = viewModelScope.launch(Dispatchers.Default) {
+        sliderCommitJob = viewModelScope.launch {
             delay(150L) // 150ms debounced CAS pass
-            commitParameterScrub(blockId, varName, value)
+            if (workspaceEpoch.get() != epoch) return@launch
+            doCommitParameterScrub(blockId, varName, value, epoch)
         }
     }
 
     fun commitParameterScrub(blockId: UUID, varName: String, value: Double) {
-        viewModelScope.launch {
-            val formatted = FastNumericPropagator.formatSignificant(value, 4)
-            val block = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId }
-            val currentLatex = block?.recognizedLatex ?: "$varName = $formatted"
-            val newLatex = if (currentLatex.contains("=")) {
-                "${currentLatex.substringBefore("=").trim()} = $formatted"
-            } else {
-                "$varName = $formatted"
+        val epoch = workspaceEpoch.get()
+        sliderCommitJob?.cancel()
+        sliderCommitJob = viewModelScope.launch {
+            doCommitParameterScrub(blockId, varName, value, epoch)
+        }
+    }
+
+    private suspend fun doCommitParameterScrub(blockId: UUID, varName: String, value: Double, expectedEpoch: Long) {
+        scrubSequence.incrementAndGet()
+        sliderScrubJob?.cancel()
+        val block = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId } ?: run {
+            mutableFastNumericOverrides.value = emptyMap()
+            return
+        }
+        val formatted = FastNumericPropagator.formatSignificant(value, 4)
+        val currentLatex = block.recognizedLatex ?: "$varName = $formatted"
+        val newLatex = if (currentLatex.contains("=")) {
+            "${currentLatex.substringBefore("=").trim()} = $formatted"
+        } else {
+            "$varName = $formatted"
+        }
+        val bound = graph.state.value.symbolOwners.keys
+            .filter { it.name != varName }
+            .map { it.name }
+            .toSet()
+        try {
+            val transpiled = parser.transpile(newLatex, boundSymbols = bound)
+            if (workspaceEpoch.get() != expectedEpoch) return
+            mutableInkWorkspace.update { state ->
+                state.copy(
+                    blocks = state.blocks.map { b ->
+                        if (b.id == blockId) {
+                            b.copy(
+                                recognizedLatex = transpiled.cleanLatex,
+                                intent = transpiled.intent,
+                                status = BlockStatus.Dirty
+                            )
+                        } else b
+                    },
+                    version = state.version + 1
+                )
             }
-            val bound = graph.state.value.symbolOwners.keys
-                .filter { it.name != varName }
-                .map { it.name }
-                .toSet()
-            try {
-                val transpiled = parser.transpile(newLatex, boundSymbols = bound)
-                mutableInkWorkspace.update { state ->
-                    state.copy(
-                        blocks = state.blocks.map { b ->
-                            if (b.id == blockId) {
-                                b.copy(
-                                    recognizedLatex = transpiled.cleanLatex,
-                                    intent = transpiled.intent,
-                                    status = BlockStatus.Dirty
-                                )
-                            } else b
-                        },
-                        version = state.version + 1
-                    )
-                }
-                mutableFastNumericOverrides.value = emptyMap()
-                graph.upsert(blockId, transpiled.intent, block?.transform ?: SymbolicTransform.AUTO)
-                scheduleAutoSave()
-            } catch (_: Exception) {
-                mutableFastNumericOverrides.value = emptyMap()
-            }
+            mutableFastNumericOverrides.value = emptyMap()
+            val liveBlock = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId } ?: return
+            graph.upsert(blockId, transpiled.intent, liveBlock.transform)
+            scheduleAutoSave()
+        } catch (_: Exception) {
+            mutableFastNumericOverrides.value = emptyMap()
         }
     }
 
     fun addCustomPrototype(label: String, latex: String, strokePolylines: List<List<androidx.compose.ui.geometry.Offset>>) {
-        prototypeClassifier.addCustomPrototype(label, latex, strokePolylines, saveToFile = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            prototypeClassifier.addCustomPrototype(label, latex, strokePolylines, saveToFile = true)
+            mutableCustomPrototypes.value = prototypeClassifier.getPrototypes().filter { it.isCustom }
+        }
     }
 
     fun groupBlocksAsSystem(blockIds: List<UUID>) {
-        val blocks = mutableInkWorkspace.value.blocks.filter { it.id in blockIds }
+        val currentState = mutableInkWorkspace.value
+        val blocks = currentState.blocks.filter { it.id in blockIds }
         val synthesized = spatialSynthesizer.synthesizeEquationSystem(blocks) ?: return
+        val systemBlocks = synthesized.equationBlocks
+        if (systemBlocks.size < 2) return
+        val primaryBlock = systemBlocks.first()
+        val primaryId = primaryBlock.id
+        val remainingIds = systemBlocks.drop(1).map { it.id }.toSet()
+        val mergedStrokes = systemBlocks.flatMap { it.strokes }.distinctBy { it.id }
+        val mergedBounds = systemBlocks.drop(1).fold(primaryBlock.bounds) { acc, b ->
+            Rect(
+                minOf(acc.left, b.bounds.left),
+                minOf(acc.top, b.bounds.top),
+                maxOf(acc.right, b.bounds.right),
+                maxOf(acc.bottom, b.bounds.bottom)
+            )
+        }
+        val expectedEpoch = workspaceEpoch.get()
+        historyManager.recordCommit(currentState)
+        updateCanUndoRedo()
+        systemBlocks.forEach { idBlock ->
+            coordinator.forget(idBlock.id)
+            mutableRecognitionMessages.update { msgs -> msgs - idBlock.id }
+        }
+        mutableInkWorkspace.update { state ->
+            val updatedBlocks = state.blocks.filter { it.id !in remainingIds }.map { b ->
+                if (b.id == primaryId) {
+                    b.copy(
+                        strokes = mergedStrokes,
+                        bounds = mergedBounds,
+                        recognizedLatex = synthesized.synthesizedLatex,
+                        intent = synthesized.intent,
+                        revision = b.revision + 1L,
+                        status = BlockStatus.Dirty
+                    )
+                } else b
+            }
+            state.copy(blocks = updatedBlocks, version = state.version + 1)
+        }
+        val updatedPrimary = mutableInkWorkspace.value.blocks.firstOrNull { it.id == primaryId }
+        updatedPrimary?.let { coordinator.registerTicket(it.ticket) }
         viewModelScope.launch {
-            blockIds.forEach { graph.remove(it) }
-            val primaryId = blocks.first().id
-            val remainingIds = blockIds.filter { it != primaryId }.toSet()
-            remainingIds.forEach {
-                coordinator.forget(it)
-                mutableRecognitionMessages.update { msgs -> msgs - it }
+            remainingIds.forEach { graph.remove(it) }
+            graph.remove(primaryId)
+            if (workspaceEpoch.get() == expectedEpoch && mutableInkWorkspace.value.blocks.any { it.id == primaryId }) {
+                graph.upsert(primaryId, synthesized.intent, updatedPrimary?.transform ?: SymbolicTransform.AUTO)
+                scheduleAutoSave()
             }
-
-            mutableInkWorkspace.update { state ->
-                val updatedBlocks = state.blocks.filter { it.id !in remainingIds }.map { b ->
-                    if (b.id == primaryId) {
-                        b.copy(
-                            recognizedLatex = synthesized.synthesizedLatex,
-                            intent = synthesized.intent,
-                            status = BlockStatus.Dirty
-                        )
-                    } else b
-                }
-                state.copy(blocks = updatedBlocks, version = state.version + 1)
-            }
-            blocks.firstOrNull()?.let { coordinator.registerTicket(it.ticket) }
-            graph.upsert(primaryId, synthesized.intent)
-            scheduleAutoSave()
         }
     }
 
@@ -521,8 +606,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                             .filter { it != targetBlock.intent?.definedSymbol }
                             .map { it.name }
                             .toSet()
-                        val candidates = targetBlock.candidateSolveVars.toMutableList()
-                        var chosenTarget = targetBlock.solveTarget
+                        val isManual = outcome.source == RecognitionSource.MANUAL_TEST
+                        val candidates = if (isManual) mutableListOf() else targetBlock.candidateSolveVars.toMutableList()
+                        var chosenTarget = if (isManual) null else targetBlock.solveTarget
                         val transpiled = try {
                             parser.transpile(outcome.latex, boundSymbols = bound, solveTarget = chosenTarget)
                         } catch (ambiguous: AmbiguousSolveVariableException) {
@@ -550,8 +636,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                             )
                         }
                         mutableRecognitionMessages.update { it + (ticket.blockId to sourceTag) }
+                        val liveTarget = mutableInkWorkspace.value.blocks.firstOrNull { it.ticket == ticket } ?: return@launch
                         val tCas0 = System.nanoTime()
-                        graph.upsert(ticket.blockId, transpiled.intent, targetBlock.transform)
+                        graph.upsert(ticket.blockId, transpiled.intent, liveTarget.transform)
                         val tCas = (System.nanoTime() - tCas0) / 1e6
                         mutableTelemetry.update { it.copy(casEvalTimeMs = tCas) }
 
@@ -574,7 +661,10 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                                                     if (b.id == otherBlock.id) b.copy(intent = retranspiled.intent, status = BlockStatus.Dirty) else b
                                                 }, version = s.version + 1)
                                             }
-                                            graph.upsert(otherBlock.id, retranspiled.intent, otherBlock.transform)
+                                            val liveOther = mutableInkWorkspace.value.blocks.firstOrNull { it.id == otherBlock.id }
+                                            if (liveOther != null) {
+                                                graph.upsert(otherBlock.id, retranspiled.intent, liveOther.transform)
+                                            }
                                         } catch (_: Exception) {}
                                     }
                                 }
@@ -590,6 +680,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                                     if (block.ticket == ticket) {
                                         block.copy(
                                             recognizedLatex = outcome.latex,
+                                            intent = null,
+                                            solveTarget = null,
+                                            candidateSolveVars = emptyList(),
                                             status = BlockStatus.Error(msg),
                                             alternatives = outcome.alternatives
                                         )
@@ -655,43 +748,51 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
     fun eraseStrokes(erasedStrokeIds: Set<UUID>) {
         if (erasedStrokeIds.isEmpty()) return
+        val startEpoch = workspaceEpoch.get()
         viewModelScope.launch(Dispatchers.Default) {
-            val previousState = mutableInkWorkspace.value
-            val result = reducer.erase(previousState, erasedStrokeIds)
-            historyManager.recordCommit(previousState)
-            mutableInkWorkspace.update { liveState ->
-                if (liveState.version == previousState.version) {
-                    result.state
-                } else {
-                    val addedStrokes = liveState.strokes.filterNot { s -> previousState.strokes.any { it.id == s.id } }
-                    val addedBlocks = liveState.blocks.filterNot { b -> previousState.blocks.any { it.id == b.id } }
-                    val finalStrokes = result.state.strokes.filterNot { it.id in erasedStrokeIds } + addedStrokes
-                    val finalBlocks = result.state.blocks.filterNot { b -> b.strokeIds.any { it in erasedStrokeIds } } + addedBlocks
-                    result.state.copy(
-                        strokes = finalStrokes.distinctBy { it.id },
-                        blocks = finalBlocks.distinctBy { it.id },
-                        version = liveState.version + 1
-                    )
-                }
-            }
-            updateCanUndoRedo()
+            eraseMutex.withLock {
+                if (workspaceEpoch.get() != startEpoch) return@withLock
+                val previousState = mutableInkWorkspace.value
+                var result = reducer.erase(previousState, erasedStrokeIds)
+                if (result.state.version == previousState.version) return@withLock
 
-            result.removedBlockIds.forEach { id ->
-                coordinator.forget(id)
-                mutableRecognitionMessages.update { it - id }
-                graph.remove(id)
+                var applied = false
+                var committedState = result.state
+                mutableInkWorkspace.update { liveState ->
+                    if (workspaceEpoch.get() != startEpoch) {
+                        liveState
+                    } else if (liveState.version == previousState.version) {
+                        applied = true
+                        committedState = result.state
+                        result.state
+                    } else {
+                        result = reducer.erase(liveState, erasedStrokeIds)
+                        applied = result.state.version != liveState.version
+                        committedState = result.state
+                        result.state
+                    }
+                }
+                if (!applied) return@withLock
+                historyManager.recordCommit(previousState)
+                updateCanUndoRedo()
+
+                result.removedBlockIds.forEach { id ->
+                    coordinator.forget(id)
+                    mutableRecognitionMessages.update { it - id }
+                    graph.remove(id)
+                }
+                result.invalidatedBlockIds.forEach { id ->
+                    coordinator.forget(id)
+                    mutableRecognitionMessages.update { it - id }
+                    graph.remove(id)
+                }
+                val blocksById = committedState.blocks.associateBy { it.id }
+                result.dirtyBlockIds.forEach { id ->
+                    val block = blocksById[id] ?: return@forEach
+                    coordinator.submit(block)
+                }
+                scheduleAutoSave()
             }
-            result.invalidatedBlockIds.forEach { id ->
-                coordinator.forget(id)
-                mutableRecognitionMessages.update { it - id }
-                graph.remove(id)
-            }
-            val blocksById = result.state.blocks.associateBy { it.id }
-            result.dirtyBlockIds.forEach { id ->
-                val block = blocksById[id] ?: return@forEach
-                coordinator.submit(block)
-            }
-            scheduleAutoSave()
         }
     }
 
@@ -743,7 +844,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearWorkspace() {
-        autoSaveJob?.cancel()
+        workspaceEpoch.incrementAndGet()
+        cancelAutoSave()
+        cancelSliderJobs()
         val currentId = mutableCurrentPage.value?.id
         if (currentId != null) {
             viewModelScope.launch(Dispatchers.IO) {
@@ -766,15 +869,20 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun loadTemplate(template: com.axioloom.app.domain.templates.EngineeringTemplate) {
+        val epoch = workspaceEpoch.incrementAndGet()
+        cancelAutoSave()
+        cancelSliderJobs()
+        val previousState = mutableInkWorkspace.value
+        val prevIds = previousState.blocks.map { it.id }
         viewModelScope.launch {
-            val prevIds = mutableInkWorkspace.value.blocks.map { it.id }
             prevIds.forEach {
                 coordinator.forget(it)
                 graph.remove(it)
             }
 
             val templateState = com.axioloom.app.domain.templates.WorkspaceTemplates.instantiateTemplate(template)
-            historyManager.recordCommit(mutableInkWorkspace.value)
+            if (workspaceEpoch.get() != epoch) return@launch
+            historyManager.recordCommit(previousState)
             updateCanUndoRedo()
 
             val bound = mutableSetOf<String>()
@@ -795,16 +903,17 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                             if (it is com.axioloom.app.domain.model.MathIntent.Assignment) bound += it.variableName
                             else if (it is com.axioloom.app.domain.model.MathIntent.FunctionDef) bound += it.funcName
                         }
-                    } catch (_: Exception) {
-                        populatedBlocks += block
+                    } catch (e: Exception) {
+                        populatedBlocks += block.copy(status = BlockStatus.Error(e.message ?: "Parse error"))
                     }
                 } else {
                     populatedBlocks += block
                 }
             }
 
+            if (workspaceEpoch.get() != epoch) return@launch
             populatedBlocks.forEach { coordinator.registerTicket(it.ticket) }
-            mutableInkWorkspace.value = templateState.copy(blocks = populatedBlocks)
+            mutableInkWorkspace.value = templateState.copy(blocks = populatedBlocks, version = previousState.version + 1L)
             mutableRecognitionMessages.value = emptyMap()
             mutableInputError.value = null
             scheduleAutoSave()
@@ -813,47 +922,94 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
     fun importCustomHmerModel(modelUri: android.net.Uri, vocabUri: android.net.Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val resolver = getApplication<Application>().contentResolver
-            resolver.openInputStream(modelUri)?.use { mStream ->
-                resolver.openInputStream(vocabUri)?.use { vStream ->
-                    externalModelManager.importCustomModel(mStream, vStream)
+            if (::warmupJob.isInitialized) warmupJob.join()
+            modelMutex.withLock {
+                try {
+                    val resolver = getApplication<Application>().contentResolver
+                    val importResult = resolver.openInputStream(modelUri)?.use { mStream ->
+                        resolver.openInputStream(vocabUri)?.use { vStream ->
+                            externalModelManager.importCustomModel(mStream, vStream)
+                        }
+                    } ?: run {
+                        mutableInputError.value = "Could not open selected model or vocabulary file"
+                        return@withLock
+                    }
+                    importResult.onFailure { err ->
+                        mutableInputError.value = "Model import failed: ${err.message ?: err.javaClass.simpleName}"
+                        mutableExternalModelStatus.value = externalModelManager.getStatus()
+                        return@withLock
+                    }
+                    val res = hmerEngine.reload()
+                    isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
+                    mutableIsCustomModelActive.value = hmerEngine.isCustomModelActive()
+                    mutableExternalModelStatus.value = externalModelManager.getStatus()
+                    mutableInputError.value = null
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    mutableInputError.value = "Model import failed: ${e.message ?: e.javaClass.simpleName}"
                 }
-            } ?: return@launch
-            val res = hmerEngine.reload()
-            isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
+            }
         }
     }
 
     fun clearCustomHmerModel() {
         viewModelScope.launch(Dispatchers.IO) {
-            externalModelManager.clearCustomModel()
-            val res = hmerEngine.reload()
-            isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
+            if (::warmupJob.isInitialized) warmupJob.join()
+            modelMutex.withLock {
+                try {
+                    externalModelManager.clearCustomModel()
+                    val res = hmerEngine.reload()
+                    isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
+                    mutableIsCustomModelActive.value = hmerEngine.isCustomModelActive()
+                    mutableExternalModelStatus.value = externalModelManager.getStatus()
+                    mutableInputError.value = null
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    mutableInputError.value = "Failed to clear custom model: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
         }
     }
 
     fun importImageBitmap(bitmap: android.graphics.Bitmap) {
         viewModelScope.launch(Dispatchers.Default) {
-            val t0 = System.nanoTime()
-            val tensor = com.axioloom.app.ml.hmer.ImageMathPreprocessor.preprocess(bitmap)
-            val tRaster = (System.nanoTime() - t0) / 1e6
+            try {
+                val t0 = System.nanoTime()
+                val tensor = com.axioloom.app.ml.hmer.ImageMathPreprocessor.preprocess(bitmap)
+                val tRaster = (System.nanoTime() - t0) / 1e6
 
-            val tInfer0 = System.nanoTime()
-            val outcome = runCatching { hmerEngine.recognize(tensor) }.getOrNull()
-            val tInfer = (System.nanoTime() - tInfer0) / 1e6
+                val tInfer0 = System.nanoTime()
+                val outcome = hmerEngine.recognize(tensor)
+                val tInfer = (System.nanoTime() - tInfer0) / 1e6
 
-            if (outcome is HmerInferenceResult.Recognized && outcome.latex.isNotBlank()) {
-                insertEquationTemplate(outcome.latex, Offset(200f, 200f))
-            } else {
-                mutableInputError.value = "HMER ONNX model is required for camera OCR import"
-            }
+                when {
+                    outcome is HmerInferenceResult.Recognized && outcome.latex.isNotBlank() -> {
+                        insertEquationTemplate(outcome.latex, Offset(200f, 200f))
+                    }
+                    outcome is HmerInferenceResult.Failed -> {
+                        mutableInputError.value = outcome.reason
+                    }
+                    outcome is HmerInferenceResult.Unavailable -> {
+                        mutableInputError.value = outcome.reason
+                    }
+                    else -> {
+                        mutableInputError.value = "HMER ONNX model is required for camera OCR import"
+                    }
+                }
 
-            mutableTelemetry.update {
-                it.copy(
-                    rasterTimeMs = tRaster,
-                    hmerInferenceTimeMs = tInfer,
-                    jvmHeapUsedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024 * 1024)
-                )
+                mutableTelemetry.update {
+                    it.copy(
+                        rasterTimeMs = tRaster,
+                        hmerInferenceTimeMs = tInfer,
+                        jvmHeapUsedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024 * 1024)
+                    )
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                mutableInputError.value = "Image OCR failed: ${e.message ?: e.javaClass.simpleName}"
             }
         }
     }
@@ -884,7 +1040,7 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 recognizedLatex = templateLatex,
                 intent = transpiled?.intent,
                 displayMode = com.axioloom.app.domain.model.BlockDisplayMode.TYPESET,
-                status = com.axioloom.app.domain.model.BlockStatus.Ready
+                status = if (transpiled != null) com.axioloom.app.domain.model.BlockStatus.Ready else com.axioloom.app.domain.model.BlockStatus.Error("Parse error")
             )
 
             coordinator.registerTicket(newBlock.ticket)
@@ -903,7 +1059,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun createNewPage(title: String = "Untitled") {
-        autoSaveJob?.cancel()
+        workspaceEpoch.incrementAndGet()
+        cancelAutoSave()
+        cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
                 val currentId = mutableCurrentPage.value?.id
@@ -912,8 +1070,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 }
                 val newMeta = notebookRepo.createPage(title)
                 val allPages = notebookRepo.listPages()
-                mutablePages.value = allPages
-                mutableCurrentPage.value = newMeta
 
                 historyManager.clear()
                 updateCanUndoRedo()
@@ -923,6 +1079,8 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                     graph.remove(it)
                 }
                 mutableInkWorkspace.value = InkWorkspaceState()
+                mutablePages.value = allPages
+                mutableCurrentPage.value = newMeta
                 mutableRecognitionMessages.value = emptyMap()
                 mutableInputError.value = null
             }
@@ -930,7 +1088,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun switchPage(id: UUID) {
-        autoSaveJob?.cancel()
+        workspaceEpoch.incrementAndGet()
+        cancelAutoSave()
+        cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
                 val currentId = mutableCurrentPage.value?.id
@@ -940,8 +1100,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 notebookRepo.setActivePageId(id)
                 val allPages = notebookRepo.listPages()
                 val targetMeta = allPages.firstOrNull { it.id == id } ?: return@withLock
-                mutablePages.value = allPages
-                mutableCurrentPage.value = targetMeta
 
                 historyManager.clear()
                 updateCanUndoRedo()
@@ -954,6 +1112,8 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 val loaded = notebookRepo.loadPage(id, parser, graph) ?: InkWorkspaceState()
                 loaded.blocks.forEach { coordinator.registerTicket(it.ticket) }
                 mutableInkWorkspace.value = loaded
+                mutablePages.value = allPages
+                mutableCurrentPage.value = targetMeta
                 mutableRecognitionMessages.value = emptyMap()
                 mutableInputError.value = null
             }
@@ -962,23 +1122,44 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
     fun renameCurrentPage(newTitle: String) {
         val currentId = mutableCurrentPage.value?.id ?: return
-        notebookRepo.renamePage(currentId, newTitle)
-        val allPages = notebookRepo.listPages()
-        mutablePages.value = allPages
-        mutableCurrentPage.value = allPages.firstOrNull { it.id == currentId }
+        viewModelScope.launch(Dispatchers.IO) {
+            pageMutex.withLock {
+                notebookRepo.renamePage(currentId, newTitle)
+                val allPages = notebookRepo.listPages()
+                mutablePages.value = allPages
+                if (mutableCurrentPage.value?.id == currentId) {
+                    mutableCurrentPage.value = allPages.firstOrNull { it.id == currentId }
+                }
+            }
+        }
     }
 
     fun deleteCurrentPage() {
         val currentId = mutableCurrentPage.value?.id ?: return
-        autoSaveJob?.cancel()
-        mutableCurrentPage.value = null
+        workspaceEpoch.incrementAndGet()
+        cancelAutoSave()
+        cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
-            val success = notebookRepo.deletePage(currentId)
-            if (success) {
+            pageMutex.withLock {
+                val success = notebookRepo.deletePage(currentId)
+                if (!success) return@withLock
                 val allPages = notebookRepo.listPages()
-                mutablePages.value = allPages
                 val newActiveId = notebookRepo.getActivePageId()
-                switchPage(newActiveId)
+                val targetMeta = allPages.firstOrNull { it.id == newActiveId }
+                historyManager.clear()
+                updateCanUndoRedo()
+                val prevIds = mutableInkWorkspace.value.blocks.map { it.id }
+                prevIds.forEach {
+                    coordinator.forget(it)
+                    graph.remove(it)
+                }
+                val loaded = notebookRepo.loadPage(newActiveId, parser, graph) ?: InkWorkspaceState()
+                loaded.blocks.forEach { coordinator.registerTicket(it.ticket) }
+                mutableInkWorkspace.value = loaded
+                mutablePages.value = allPages
+                mutableCurrentPage.value = targetMeta
+                mutableRecognitionMessages.value = emptyMap()
+                mutableInputError.value = null
             }
         }
     }
@@ -1009,7 +1190,10 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
         prototypeClassifier.getPrototypes().filter { it.isCustom }
 
     fun removeCustomPrototype(proto: com.axioloom.app.ml.hmer.SymbolPrototype) {
-        prototypeClassifier.removeCustomPrototype(proto)
+        viewModelScope.launch(Dispatchers.IO) {
+            prototypeClassifier.removeCustomPrototype(proto)
+            mutableCustomPrototypes.value = prototypeClassifier.getPrototypes().filter { it.isCustom }
+        }
     }
 
     fun synthesizeMatrixFromWorkspace() {
@@ -1024,8 +1208,24 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        val pendingSave = synchronized(autoSaveLock) {
+            val wasPending = autoSaveJob?.isActive == true
+            autoSaveJob?.cancel()
+            autoSaveJob = null
+            wasPending
+        }
+        val currentId = mutableCurrentPage.value?.id
+        val snapshot = mutableInkWorkspace.value
+        if (pendingSave && currentId != null) {
+            val flushExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                flushExecutor.submit { runCatching { notebookRepo.savePage(currentId, snapshot) } }.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+            } finally {
+                flushExecutor.shutdown()
+            }
+        }
         super.onCleared()
-        autoSaveJob?.cancel()
         coordinator.close()
         hmerEngine.close()
         cas.close()

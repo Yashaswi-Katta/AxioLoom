@@ -32,6 +32,7 @@ public interface Logger {
     void trace(Object message, Throwable t);
 
     // debug
+    void debug(CharSequence message);
     void debug(String message);
     void debug(String message, Object p0);
     void debug(String message, Object p0, Object p1);
@@ -44,6 +45,7 @@ public interface Logger {
     void debug(String message, Object p0, Object p1, Object p2, Object p3, Object p4, Object p5, Object p6, Object p7, Object p8);
     void debug(String message, Object p0, Object p1, Object p2, Object p3, Object p4, Object p5, Object p6, Object p7, Object p8, Object p9);
     void debug(String message, Object... params);
+    void debug(String message, Supplier<?>... paramSuppliers);
     void debug(String message, Throwable t);
     void debug(Object message);
     void debug(Object message, Throwable t);
@@ -61,6 +63,7 @@ public interface Logger {
     void info(String message, Object p0, Object p1, Object p2, Object p3, Object p4, Object p5, Object p6, Object p7, Object p8);
     void info(String message, Object p0, Object p1, Object p2, Object p3, Object p4, Object p5, Object p6, Object p7, Object p8, Object p9);
     void info(String message, Object... params);
+    void info(String message, Supplier<?>... paramSuppliers);
     void info(String message, Throwable t);
     void info(Object message);
     void info(Object message, Throwable t);

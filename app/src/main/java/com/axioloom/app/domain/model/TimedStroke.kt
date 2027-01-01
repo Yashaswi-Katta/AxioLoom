@@ -83,7 +83,7 @@ class TimedStroke internal constructor(
         val translatedPoints = points.map { InkPoint(it.x + dx, it.y + dy, it.elapsedTimeMillis) }
         val translatedBounds = Rect(bounds.left + dx, bounds.top + dy, bounds.right + dx, bounds.bottom + dy)
         val newGeom = StrokeGeometry(id, translatedPoints, translatedBounds)
-        return TimedStroke(null, finishedAtMillis, newGeom, androidx.compose.ui.geometry.Offset(translationOffset.x + dx, translationOffset.y + dy))
+        return TimedStroke(_stroke, finishedAtMillis, newGeom, androidx.compose.ui.geometry.Offset(translationOffset.x + dx, translationOffset.y + dy))
     }
 
     companion object {

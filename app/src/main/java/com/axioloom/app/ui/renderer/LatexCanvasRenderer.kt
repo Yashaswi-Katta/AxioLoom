@@ -11,6 +11,7 @@ import kotlin.math.roundToInt
 class LatexCanvasRenderer(cacheEntries: Int = 96) {
     private data class Key(val latex: String, val textSizePx: Int, val color: Int)
     private val cache = LruCache<Key, JLatexMathDrawable>(cacheEntries)
+    private val failedKeys = LruCache<Key, Boolean>(cacheEntries)
 
     fun drawAt(
         canvas: Canvas,
@@ -20,19 +21,27 @@ class LatexCanvasRenderer(cacheEntries: Int = 96) {
         targetHeight: Float,
         color: Int = Color.WHITE
     ) {
+        if (!targetHeight.isFinite() || !left.isFinite() || !centerY.isFinite()) return
         val sizePx = max(MIN_TEXT_SIZE_PX, targetHeight).roundToInt().coerceAtMost(MAX_TEXT_SIZE_PX)
         val key = Key(latex, sizePx, color)
-        val drawable = cache.get(key) ?: runCatching {
-            JLatexMathDrawable.builder(latex)
-                .textSize(sizePx.toFloat())
-                .color(color)
-                .build()
-        }.getOrNull()?.also { cache.put(key, it) }
+        val drawable = cache.get(key) ?: if (failedKeys.get(key) == true) {
+            null
+        } else {
+            runCatching {
+                JLatexMathDrawable.builder(latex)
+                    .textSize(sizePx.toFloat())
+                    .color(color)
+                    .build()
+            }.getOrNull()?.also { cache.put(key, it) } ?: run {
+                failedKeys.put(key, true)
+                null
+            }
+        }
 
         if (drawable != null) {
             val sourceWidth = drawable.intrinsicWidth.coerceAtLeast(1)
             val sourceHeight = drawable.intrinsicHeight.coerceAtLeast(1)
-            val scale = targetHeight.coerceAtLeast(MIN_TEXT_SIZE_PX) / sourceHeight.toFloat()
+            val scale = targetHeight.coerceAtLeast(MIN_TEXT_SIZE_PX) / sizePx.toFloat()
             val save = canvas.save()
             try {
                 canvas.translate(left, centerY - sourceHeight * scale / 2f)
@@ -43,13 +52,12 @@ class LatexCanvasRenderer(cacheEntries: Int = 96) {
                 canvas.restoreToCount(save)
             }
         } else {
-            // Robust plain text fallback when JLatexMath cannot parse complex or non-standard syntax
-            val clean = latex.replace("\\\\", "")
+            // Plain text fallback when JLatexMath cannot parse complex or non-standard syntax
+            val clean = latex.replace("\\\\", " ; ")
                 .replace("\\cdot", "·")
                 .replace("\\times", "×")
                 .replace("\\frac{", "(")
-                .replace("}{", "/")
-                .replace("}", ")")
+                .replace("}{", ")/(")
                 .replace("{", "")
                 .replace("}", "")
                 .trim()
@@ -64,7 +72,10 @@ class LatexCanvasRenderer(cacheEntries: Int = 96) {
         }
     }
 
-    fun clear() = cache.evictAll()
+    fun clear() {
+        cache.evictAll()
+        failedKeys.evictAll()
+    }
 
     private companion object {
         const val MIN_TEXT_SIZE_PX = 18f

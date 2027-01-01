@@ -57,7 +57,9 @@ class MainActivity : ComponentActivity() {
         }
 
         var startupError: String? = null
-        val vm = runCatching {
+        val savedCrash = AxioLoomApp.getSavedCrash(this)
+
+        fun createViewModel(): AxioLoomViewModel? = runCatching {
             ViewModelProvider(this)[AxioLoomViewModel::class.java].also { axioLoomViewModel = it }
         }.getOrElse { error ->
             val trace = buildString {
@@ -69,6 +71,10 @@ class MainActivity : ComponentActivity() {
             null
         }
 
+        if (savedCrash == null) {
+            createViewModel()
+        }
+
         setContent {
             CompositionLocalProvider(
                 ComposeLifecycleOwner provides this,
@@ -77,7 +83,22 @@ class MainActivity : ComponentActivity() {
                 AxioLoomTheme {
                     val context = LocalContext.current
                     var diagnosticError by remember {
-                        mutableStateOf(AxioLoomApp.getSavedCrash(context) ?: startupError)
+                        mutableStateOf(savedCrash ?: startupError)
+                    }
+                    var activeVm by remember { mutableStateOf(axioLoomViewModel) }
+
+                    val resetAllData = {
+                        Thread {
+                            runCatching {
+                                context.getSharedPreferences("axioloom_crash_log", Context.MODE_PRIVATE)
+                                    .edit().clear().commit()
+                                File(context.filesDir, "notebooks").deleteRecursively()
+                                File(context.filesDir, "workspace_v1.json").delete()
+                                AxioLoomApp.clearSavedCrash(context)
+                            }
+                            runOnUiThread { recreate() }
+                        }.start()
+                        Unit
                     }
 
                     if (diagnosticError != null) {
@@ -86,31 +107,22 @@ class MainActivity : ComponentActivity() {
                             onDismiss = {
                                 AxioLoomApp.clearSavedCrash(context)
                                 diagnosticError = null
-                            },
-                            onResetData = {
-                                runCatching {
-                                    context.getSharedPreferences("axioloom_crash_log", Context.MODE_PRIVATE)
-                                        .edit().clear().commit()
-                                    File(context.filesDir, "notebooks").deleteRecursively()
-                                    File(context.filesDir, "workspace_v1.json").delete()
+                                if (activeVm == null) {
+                                    activeVm = createViewModel()
+                                    if (activeVm == null && startupError != null) {
+                                        diagnosticError = startupError
+                                    }
                                 }
-                                AxioLoomApp.clearSavedCrash(context)
-                                diagnosticError = null
-                                recreate()
-                            }
+                            },
+                            onResetData = resetAllData
                         )
-                    } else if (vm != null) {
-                        MathWorkspaceScreen(viewModel = vm)
+                    } else if (activeVm != null) {
+                        MathWorkspaceScreen(viewModel = activeVm!!)
                     } else {
                         DiagnosticsScreen(
                             errorText = startupError ?: "Could not initialize AxioLoom workspace.",
                             onDismiss = { recreate() },
-                            onResetData = {
-                                runCatching {
-                                    File(context.filesDir, "notebooks").deleteRecursively()
-                                }
-                                recreate()
-                            }
+                            onResetData = resetAllData
                         )
                     }
                 }

@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.*
 
 data class RadialMenuItem(
@@ -30,7 +31,7 @@ val RADIAL_MENU_ITEMS = listOf(
     RadialMenuItem("ℒ", "\\mathcal{L}\\{e^{-2t}\\} ="),
     RadialMenuItem("H(s)", "H(s) = \\frac{10}{s + 2}"),
     RadialMenuItem("||", "R_1 \\parallel R_2 ="),
-    RadialMenuItem("KMap", "\\operatorname{kmap}(4, \\sum m(0, 1, 2, 3))")
+    RadialMenuItem("lim", "\\lim_{x \\to 0} \\frac{\\sin x}{x} =")
 )
 
 @Composable
@@ -43,36 +44,41 @@ fun RadialSymbolMenu(
     val sizePx = 240.dp
     var hoveredIndex by remember { mutableStateOf<Int?>(null) }
 
+    val currentOnSelect by rememberUpdatedState(onSelectTemplate)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(screenCenter, worldCenter) {
                 detectTapGestures { tapPos ->
-                    val dx = tapPos.x - screenCenter.x
-                    val dy = tapPos.y - screenCenter.y
-                    val dist = hypot(dx, dy)
                     val rInner = 36.dp.toPx()
-                    val rOuter = 120.dp.toPx()
+                    val rOuter = 115.dp.toPx()
+                    val cx = if (size.width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, size.width - rOuter) else screenCenter.x
+                    val cy = if (size.height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, size.height - rOuter) else screenCenter.y
+                    val dx = tapPos.x - cx
+                    val dy = tapPos.y - cy
+                    val dist = hypot(dx, dy)
 
                     if (dist < rInner) {
-                        onDismiss()
-                    } else if (dist <= rOuter) {
-                        var angleDeg = (atan2(dy, dx) * 180.0 / PI + 360.0) % 360.0
+                        currentOnDismiss()
+                    } else if (dist <= rOuter + 5.dp.toPx()) {
+                        val angleDeg = (atan2(dy, dx) * 180.0 / PI + 360.0) % 360.0
                         val sliceDeg = 360.0 / RADIAL_MENU_ITEMS.size
                         val idx = ((angleDeg + sliceDeg / 2.0) % 360.0 / sliceDeg).toInt()
                             .coerceIn(0, RADIAL_MENU_ITEMS.size - 1)
-                        onSelectTemplate(RADIAL_MENU_ITEMS[idx].templateLatex, worldCenter)
+                        currentOnSelect(RADIAL_MENU_ITEMS[idx].templateLatex, worldCenter)
                     } else {
-                        onDismiss()
+                        currentOnDismiss()
                     }
                 }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = screenCenter.x
-            val cy = screenCenter.y
             val rInner = 36.dp.toPx()
             val rOuter = 115.dp.toPx()
+            val cx = if (size.width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, size.width - rOuter) else screenCenter.x
+            val cy = if (size.height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, size.height - rOuter) else screenCenter.y
             val numSlices = RADIAL_MENU_ITEMS.size
             val sliceDeg = 360.0 / numSlices
 
@@ -127,15 +133,16 @@ fun RadialSymbolMenu(
                 drawIntoCanvas { canvas ->
                     val paint = android.graphics.Paint().apply {
                         color = if (isHovered) android.graphics.Color.parseColor("#FFD54F") else android.graphics.Color.parseColor("#F4F5F7")
-                        textSize = 34f
+                        textSize = 13.sp.toPx()
                         isAntiAlias = true
                         textAlign = android.graphics.Paint.Align.CENTER
                         typeface = android.graphics.Typeface.MONOSPACE
                     }
+                    val textOffsetY = -(paint.ascent() + paint.descent()) / 2f
                     canvas.nativeCanvas.drawText(
                         RADIAL_MENU_ITEMS[i].label,
                         tx,
-                        ty + 12f,
+                        ty + textOffsetY,
                         paint
                     )
                 }
@@ -147,12 +154,13 @@ fun RadialSymbolMenu(
             drawIntoCanvas { canvas ->
                 val paint = android.graphics.Paint().apply {
                     color = android.graphics.Color.parseColor("#DC143C")
-                    textSize = 36f
+                    textSize = 15.sp.toPx()
                     isAntiAlias = true
                     textAlign = android.graphics.Paint.Align.CENTER
                     typeface = android.graphics.Typeface.DEFAULT_BOLD
                 }
-                canvas.nativeCanvas.drawText("✕", cx, cy + 12f, paint)
+                val textOffsetY = -(paint.ascent() + paint.descent()) / 2f
+                canvas.nativeCanvas.drawText("✕", cx, cy + textOffsetY, paint)
             }
         }
     }

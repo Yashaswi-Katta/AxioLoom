@@ -16,15 +16,19 @@ data class WorkspaceDiff(
  * Computes block-level diffs based on immutable block tickets (id and revision).
  */
 class WorkspaceHistoryManager(val maxDepth: Int = 50) {
+    init {
+        require(maxDepth > 0) { "maxDepth must be positive" }
+    }
     private val undoStack = ArrayDeque<InkWorkspaceState>()
     private val redoStack = ArrayDeque<InkWorkspaceState>()
 
-    val canUndo: Boolean get() = undoStack.isNotEmpty()
-    val canRedo: Boolean get() = redoStack.isNotEmpty()
+    val canUndo: Boolean @Synchronized get() = undoStack.isNotEmpty()
+    val canRedo: Boolean @Synchronized get() = redoStack.isNotEmpty()
 
-    val undoCount: Int get() = undoStack.size
-    val redoCount: Int get() = redoStack.size
+    val undoCount: Int @Synchronized get() = undoStack.size
+    val redoCount: Int @Synchronized get() = redoStack.size
 
+    @Synchronized
     fun recordCommit(previousState: InkWorkspaceState) {
         if (undoStack.size >= maxDepth) {
             undoStack.removeFirst()
@@ -33,6 +37,7 @@ class WorkspaceHistoryManager(val maxDepth: Int = 50) {
         redoStack.clear()
     }
 
+    @Synchronized
     fun undo(currentState: InkWorkspaceState): WorkspaceDiff? {
         if (undoStack.isEmpty()) return null
         val targetState = undoStack.removeLast()
@@ -43,6 +48,7 @@ class WorkspaceHistoryManager(val maxDepth: Int = 50) {
         return computeDiff(currentState, targetState)
     }
 
+    @Synchronized
     fun redo(currentState: InkWorkspaceState): WorkspaceDiff? {
         if (redoStack.isEmpty()) return null
         val targetState = redoStack.removeLast()
@@ -53,6 +59,7 @@ class WorkspaceHistoryManager(val maxDepth: Int = 50) {
         return computeDiff(currentState, targetState)
     }
 
+    @Synchronized
     fun clear() {
         undoStack.clear()
         redoStack.clear()

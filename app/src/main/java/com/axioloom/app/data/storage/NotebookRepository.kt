@@ -51,9 +51,15 @@ class NotebookRepository(private val context: Context) {
             val now = System.currentTimeMillis()
 
             if (legacyFile.exists() && legacyFile.length() > 0L) {
-                // Migrate legacy workspace to default page
+                // Migrate legacy workspace atomically to default page and mark migrated
                 val targetFile = getPageFile(initialId)
-                legacyFile.copyTo(targetFile, overwrite = true)
+                val tmp = getTmpFile(initialId)
+                runCatching {
+                    legacyFile.copyTo(tmp, overwrite = true)
+                    if (!tmp.renameTo(targetFile)) tmp.copyTo(targetFile, overwrite = true)
+                    legacyFile.renameTo(File(context.filesDir, "workspace_v1.json.migrated"))
+                }
+                if (tmp.exists()) tmp.delete()
             }
 
             val meta = NotebookPageMeta(
@@ -116,13 +122,15 @@ class NotebookRepository(private val context: Context) {
         val remaining = pages.filterNot { it.id == id }
         val newActiveId = if (activeId == id) remaining.first().id else activeId
 
+        writeIndex(remaining, activeId = newActiveId)
         getPageFile(id).delete()
         getTmpFile(id).delete()
-        writeIndex(remaining, activeId = newActiveId)
         true
     }
 
     fun savePage(id: UUID, state: InkWorkspaceState) = synchronized(lock) {
+        val (currentPages, currentActiveId) = readIndex()
+        if (currentPages.none { it.id == id }) return@synchronized
         val file = getPageFile(id)
         val tmp = getTmpFile(id)
 
@@ -134,7 +142,9 @@ class NotebookRepository(private val context: Context) {
             val strokeObj = JSONObject()
             strokeObj.put("id", timed.id.toString())
             strokeObj.put("finishedAtMillis", timed.finishedAtMillis)
-            val brushSize = try { timed.stroke.brush.size.toDouble() } catch (_: Exception) { 3.5 }
+            val brushSize = if (timed.hasNativeStroke) {
+                runCatching { timed.stroke.brush.size.toDouble() }.getOrDefault(3.5).takeIf { it.isFinite() } ?: 3.5
+            } else 3.5
             strokeObj.put("brushSize", brushSize)
             strokeObj.put("brushColor", Color.WHITE)
 
@@ -166,6 +176,8 @@ class NotebookRepository(private val context: Context) {
             blockObj.put("solveTarget", block.solveTarget ?: JSONObject.NULL)
             blockObj.put("displayMode", block.displayMode.name)
             blockObj.put("transform", block.transform.name)
+            val errStatus = block.status as? BlockStatus.Error
+            blockObj.put("errorMessage", errStatus?.message ?: JSONObject.NULL)
 
             val candidateArray = JSONArray()
             for (c in block.candidateSolveVars) {
@@ -188,7 +200,11 @@ class NotebookRepository(private val context: Context) {
         root.put("blocks", blocksArray)
 
         try {
-            tmp.writeText(root.toString(), Charsets.UTF_8)
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)
             }
@@ -197,12 +213,11 @@ class NotebookRepository(private val context: Context) {
         }
 
         // Update block count & timestamp in index
-        val (pages, activeId) = readIndex()
-        val updated = pages.map { page ->
+        val updated = currentPages.map { page ->
             if (page.id == id) page.copy(blockCount = state.blocks.size, updatedAtMillis = System.currentTimeMillis())
             else page
         }
-        writeIndex(updated, activeId = activeId)
+        writeIndex(updated, activeId = currentActiveId)
     }
 
     suspend fun loadPage(
@@ -210,11 +225,13 @@ class NotebookRepository(private val context: Context) {
         parser: LatexToSymjaTranspiler,
         graph: ReactiveSymbolGraph
     ): InkWorkspaceState? {
-        val file = getPageFile(id)
-        if (!file.exists() || file.length() == 0L) return null
+        val text = synchronized(lock) {
+            val file = getPageFile(id)
+            if (!file.exists() || file.length() == 0L) return null
+            runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        } ?: return null
 
         return try {
-            val text = file.readText(Charsets.UTF_8)
             val root = JSONObject(text)
             val version = root.optLong("version", 0L)
 
@@ -254,15 +271,21 @@ class NotebookRepository(private val context: Context) {
 
             val blocksArray = root.optJSONArray("blocks") ?: JSONArray()
             val definedInWorkspace = mutableSetOf<String>()
-            val assignRegex = Regex("""^([a-zA-Z_][a-zA-Z0-9_]*)\s*=""")
-            val funcRegex = Regex("""^([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*\)\s*=""")
+            val assignRegex = Regex("""^([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)?)\s*=(?!=)(.*)$""")
             for (k in 0 until blocksArray.length()) {
                 val bObj = blocksArray.getJSONObject(k)
-                val latex = bObj.optString("recognizedLatex", "").trim()
-                assignRegex.find(latex)?.let { definedInWorkspace.add(it.groupValues[1]) }
-                funcRegex.find(latex)?.let { definedInWorkspace.add(it.groupValues[1]) }
+                if (bObj.isNull("recognizedLatex")) continue
+                val latex = bObj.getString("recognizedLatex").trim()
+                val match = assignRegex.find(latex) ?: continue
+                val lhs = match.groupValues[1]
+                val rhs = match.groupValues[2]
+                if (!Regex("""\b${Regex.escape(lhs)}\b""").containsMatchIn(rhs)) {
+                    definedInWorkspace.add(lhs)
+                }
             }
-            val reconstructedBlocks = mutableListOf<EquationBlock>()
+            data class PendingUpsert(val id: UUID, val intent: com.axioloom.app.domain.model.MathIntent, val transform: SymbolicTransform)
+            val pendingUpserts = mutableListOf<PendingUpsert>()
+            val draftBlocks = mutableListOf<EquationBlock>()
 
             for (i in 0 until blocksArray.length()) {
                 val blockObj = blocksArray.getJSONObject(i)
@@ -310,9 +333,11 @@ class NotebookRepository(private val context: Context) {
                     )
                 } else null
 
+                val savedError = if (!blockObj.isNull("errorMessage")) blockObj.getString("errorMessage") else null
                 var intent = null as com.axioloom.app.domain.model.MathIntent?
                 var cleanLatex = recognizedLatex
                 var finalTarget = solveTarget
+                var initialStatus: BlockStatus = if (savedError != null) BlockStatus.Error(savedError) else BlockStatus.Dirty
 
                 if (recognizedLatex != null) {
                     try {
@@ -326,14 +351,13 @@ class NotebookRepository(private val context: Context) {
                         }
                         intent = transpiled.intent
                         cleanLatex = transpiled.cleanLatex
-                        graph.upsert(blockId, transpiled.intent, transform)
-                    } catch (_: Exception) {
-                        // Keep block as Dirty if parse fails
+                        pendingUpserts += PendingUpsert(blockId, transpiled.intent, transform)
+                    } catch (e: Exception) {
+                        initialStatus = BlockStatus.Error(e.message ?: "Parse error")
                     }
                 }
 
-                val graphBlock = graph.state.value.blocks[blockId]
-                reconstructedBlocks += EquationBlock(
+                draftBlocks += EquationBlock(
                     id = blockId,
                     strokes = blockStrokes,
                     bounds = bounds,
@@ -342,14 +366,21 @@ class NotebookRepository(private val context: Context) {
                     revision = revision,
                     recognizedLatex = cleanLatex,
                     intent = intent,
-                    result = graphBlock?.result,
-                    status = graphBlock?.status ?: if (recognizedLatex != null) BlockStatus.Dirty else BlockStatus.Dirty,
+                    result = null,
+                    status = initialStatus,
                     solveTarget = finalTarget,
                     candidateSolveVars = candidateList,
                     displayMode = displayMode,
                     transform = transform,
                     alternatives = altsList
                 )
+            }
+
+            // Only upsert into graph after all JSON blocks parsed cleanly
+            pendingUpserts.forEach { graph.upsert(it.id, it.intent, it.transform) }
+            val reconstructedBlocks = draftBlocks.map { b ->
+                val gb = graph.state.value.blocks[b.id]
+                if (gb != null) b.copy(result = gb.result, status = gb.status) else b
             }
 
             InkWorkspaceState(
@@ -391,6 +422,16 @@ class NotebookRepository(private val context: Context) {
             }
             return pages to activeId
         } catch (_: Exception) {
+            // Attempt recovery by scanning existing page_*.json files before creating a blank page
+            val recovered = notebooksDir.listFiles()?.mapNotNull { f ->
+                val match = Regex("""^page_([0-9a-fA-F\-]+)\.json$""").matchEntire(f.name) ?: return@mapNotNull null
+                val uid = runCatching { UUID.fromString(match.groupValues[1]) }.getOrNull() ?: return@mapNotNull null
+                NotebookPageMeta(uid, "Recovered Page", f.lastModified(), 0)
+            }.orEmpty().sortedByDescending { it.updatedAtMillis }
+            if (recovered.isNotEmpty()) {
+                runCatching { writeIndex(recovered, recovered.first().id) }
+                return recovered to recovered.first().id
+            }
             val defaultPage = NotebookPageMeta(UUID.randomUUID(), "Main Notebook", System.currentTimeMillis(), 0)
             runCatching { writeIndex(listOf(defaultPage), defaultPage.id) }
             return listOf(defaultPage) to defaultPage.id

@@ -3,7 +3,9 @@ package com.axioloom.app.ui.canvas
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,8 +22,22 @@ import androidx.compose.ui.unit.sp
 import com.axioloom.app.domain.model.MathExpr
 import com.axioloom.app.domain.sim.OdeNumericalSimulator
 import com.axioloom.app.domain.sim.OdeTrajectory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
+
+private fun finiteRange(arr: DoubleArray): Pair<Double, Double>? {
+    var lo = Double.POSITIVE_INFINITY
+    var hi = Double.NEGATIVE_INFINITY
+    for (v in arr) {
+        if (v.isFinite()) {
+            if (v < lo) lo = v
+            if (v > hi) hi = v
+        }
+    }
+    return if (lo <= hi && lo.isFinite() && hi.isFinite()) lo to hi else null
+}
 
 enum class OdeSystemPreset(val title: String) {
     VAN_DER_POL("Van der Pol Oscillator"),
@@ -41,22 +57,29 @@ fun OdeSimulationCard(
     var initialPos by remember { mutableStateOf(0.5f) }
     var selectedViewMode by remember { mutableStateOf(0) } // 0 = Time Domain, 1 = Phase Plane
 
-    val trajectory: OdeTrajectory = remember(selectedPreset, paramSlider, initialPos) {
-        when (selectedPreset) {
-            OdeSystemPreset.VAN_DER_POL -> {
-                OdeNumericalSimulator.vanDerPol(mu = paramSlider.toDouble(), y0 = initialPos.toDouble())
-            }
-            OdeSystemPreset.HARMONIC -> {
-                OdeNumericalSimulator.harmonicOscillator(omega = paramSlider.toDouble(), y0 = initialPos.toDouble())
-            }
-            OdeSystemPreset.PENDULUM -> {
-                OdeNumericalSimulator.nonLinearPendulum(damping = paramSlider.toDouble() * 0.1, theta0 = initialPos.toDouble() * 2.0)
-            }
-            OdeSystemPreset.LORENZ -> {
-                OdeNumericalSimulator.lorenzAttractor(
-                    rho = 28.0 * (paramSlider.toDouble() / 1.5),
-                    x0 = if (initialPos == 0f) 0.01 else initialPos.toDouble()
-                )
+    val trajectory by produceState<OdeTrajectory?>(
+        initialValue = null,
+        selectedPreset,
+        paramSlider,
+        initialPos
+    ) {
+        value = withContext(Dispatchers.Default) {
+            when (selectedPreset) {
+                OdeSystemPreset.VAN_DER_POL -> {
+                    OdeNumericalSimulator.vanDerPol(mu = paramSlider.toDouble(), y0 = initialPos.toDouble())
+                }
+                OdeSystemPreset.HARMONIC -> {
+                    OdeNumericalSimulator.harmonicOscillator(omega = paramSlider.toDouble(), y0 = initialPos.toDouble())
+                }
+                OdeSystemPreset.PENDULUM -> {
+                    OdeNumericalSimulator.nonLinearPendulum(damping = paramSlider.toDouble() * 0.1, theta0 = initialPos.toDouble() * 2.0)
+                }
+                OdeSystemPreset.LORENZ -> {
+                    OdeNumericalSimulator.lorenzAttractor(
+                        rho = 28.0 * (paramSlider.toDouble() / 1.5),
+                        x0 = if (initialPos == 0f) 0.01 else initialPos.toDouble()
+                    )
+                }
             }
         }
     }
@@ -99,7 +122,9 @@ fun OdeSimulationCard(
 
             // Presets row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 OdeSystemPreset.values().forEach { preset ->
@@ -119,7 +144,13 @@ fun OdeSimulationCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilterChip(
                         selected = selectedViewMode == 0,
                         onClick = { selectedViewMode = 0 },
@@ -133,7 +164,7 @@ fun OdeSimulationCard(
                 }
 
                 Text(
-                    text = "${trajectory.stepCount} steps",
+                    text = "${trajectory?.stepCount ?: 0} steps",
                     color = Color(0xFF88929E),
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
@@ -153,39 +184,49 @@ fun OdeSimulationCard(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
+                    val traj = trajectory
 
-                    if (trajectory.stepCount < 2) return@Canvas
+                    if (traj == null || w <= 0f || h <= 0f || traj.stepCount < 2) return@Canvas
 
                     if (selectedViewMode == 0) {
                         // TIME DOMAIN: x_1(t) [Amber] and x_2(t) [Gold] vs t
-                        val tMin = trajectory.timePoints.first()
-                        val tMax = trajectory.timePoints.last()
+                        val tRange = finiteRange(traj.timePoints) ?: return@Canvas
+                        val tMin = tRange.first
+                        val tMax = tRange.second
                         val dt = max(1e-4, tMax - tMin)
+                        if (!dt.isFinite()) return@Canvas
 
-                        val series1 = trajectory.getSeries(0)
-                        val series2 = if (trajectory.stateCount > 1) trajectory.getSeries(1) else null
+                        val series1 = traj.getSeries(0)
+                        val series2 = if (traj.stateCount > 1) traj.getSeries(1) else null
 
-                        var yMin = series1.minOrNull() ?: -1.0
-                        var yMax = series1.maxOrNull() ?: 1.0
-                        if (series2 != null) {
-                            yMin = min(yMin, series2.minOrNull() ?: yMin)
-                            yMax = max(yMax, series2.maxOrNull() ?: yMax)
+                        val r1 = finiteRange(series1)
+                        val r2 = series2?.let { finiteRange(it) }
+                        if (r1 == null && r2 == null) return@Canvas
+                        var yMin = r1?.first ?: r2!!.first
+                        var yMax = r1?.second ?: r2!!.second
+                        if (r2 != null) {
+                            yMin = min(yMin, r2.first)
+                            yMax = max(yMax, r2.second)
                         }
                         val dy = max(1e-4, yMax - yMin)
+                        if (!dy.isFinite()) return@Canvas
 
                         // Draw zero line
                         if (yMin < 0.0 && yMax > 0.0) {
                             val yZero = (h * (1.0 - (0.0 - yMin) / dy)).toFloat()
-                            drawLine(Color(0xFF252A31), Offset(0f, yZero), Offset(w, yZero), strokeWidth = 1.5f)
+                            if (yZero.isFinite()) {
+                                drawLine(Color(0xFF252A31), Offset(0f, yZero), Offset(w, yZero), strokeWidth = 1.5f)
+                            }
                         }
 
                         // Path 1 (Amber)
                         val path1 = Path()
                         var started1 = false
-                        for (i in 0 until trajectory.stepCount) {
+                        for (i in 0 until traj.stepCount) {
+                            val t = traj.timePoints[i]
                             val v = series1[i]
-                            if (!v.isFinite()) { started1 = false; continue }
-                            val px = (w * (trajectory.timePoints[i] - tMin) / dt).toFloat()
+                            if (!t.isFinite() || !v.isFinite()) { started1 = false; continue }
+                            val px = (w * (t - tMin) / dt).toFloat()
                             val py = (h * (1.0 - (v - yMin) / dy)).toFloat()
                             if (!px.isFinite() || !py.isFinite()) { started1 = false; continue }
                             if (!started1) { path1.moveTo(px, py); started1 = true } else path1.lineTo(px, py)
@@ -196,10 +237,11 @@ fun OdeSimulationCard(
                         if (series2 != null) {
                             val path2 = Path()
                             var started2 = false
-                            for (i in 0 until trajectory.stepCount) {
+                            for (i in 0 until traj.stepCount) {
+                                val t = traj.timePoints[i]
                                 val v = series2[i]
-                                if (!v.isFinite()) { started2 = false; continue }
-                                val px = (w * (trajectory.timePoints[i] - tMin) / dt).toFloat()
+                                if (!t.isFinite() || !v.isFinite()) { started2 = false; continue }
+                                val px = (w * (t - tMin) / dt).toFloat()
                                 val py = (h * (1.0 - (v - yMin) / dy)).toFloat()
                                 if (!px.isFinite() || !py.isFinite()) { started2 = false; continue }
                                 if (!started2) { path2.moveTo(px, py); started2 = true } else path2.lineTo(px, py)
@@ -208,27 +250,34 @@ fun OdeSimulationCard(
                         }
                     } else {
                         // PHASE PLANE: x_2 vs x_1
-                        val s1 = trajectory.getSeries(0)
-                        val s2 = if (trajectory.stateCount > 1) trajectory.getSeries(1) else trajectory.getSeries(0)
+                        val s1 = traj.getSeries(0)
+                        val s2 = if (traj.stateCount > 1) traj.getSeries(1) else traj.getSeries(0)
 
-                        val xMin = s1.minOrNull() ?: -1.0
-                        val xMax = s1.maxOrNull() ?: 1.0
-                        val yMin = s2.minOrNull() ?: -1.0
-                        val yMax = s2.maxOrNull() ?: 1.0
+                        val r1 = finiteRange(s1) ?: return@Canvas
+                        val r2 = finiteRange(s2) ?: return@Canvas
+                        val xMin = r1.first
+                        val xMax = r1.second
+                        val yMin = r2.first
+                        val yMax = r2.second
 
                         val dx = max(1e-4, xMax - xMin)
                         val dy = max(1e-4, yMax - yMin)
+                        if (!dx.isFinite() || !dy.isFinite()) return@Canvas
 
                         // Center crosshairs
                         val cx = (w * (0.0 - xMin) / dx).toFloat()
                         val cy = (h * (1.0 - (0.0 - yMin) / dy)).toFloat()
-                        drawLine(Color(0xFF252A31), Offset(cx, 0f), Offset(cx, h), strokeWidth = 1f)
-                        drawLine(Color(0xFF252A31), Offset(0f, cy), Offset(w, cy), strokeWidth = 1f)
+                        if (cx.isFinite()) {
+                            drawLine(Color(0xFF252A31), Offset(cx, 0f), Offset(cx, h), strokeWidth = 1f)
+                        }
+                        if (cy.isFinite()) {
+                            drawLine(Color(0xFF252A31), Offset(0f, cy), Offset(w, cy), strokeWidth = 1f)
+                        }
 
                         // Trajectory path (Warm Amber)
                         val path = Path()
                         var started = false
-                        for (i in 0 until trajectory.stepCount) {
+                        for (i in 0 until traj.stepCount) {
                             val v1 = s1[i]
                             val v2 = s2[i]
                             if (!v1.isFinite() || !v2.isFinite()) { started = false; continue }
@@ -240,9 +289,13 @@ fun OdeSimulationCard(
                         drawPath(path, Color(0xFFFFB300), style = Stroke(width = 2f))
 
                         // Start dot (Crimson)
-                        val sx = (w * (s1[0] - xMin) / dx).toFloat()
-                        val sy = (h * (1.0 - (s2[0] - yMin) / dy)).toFloat()
-                        drawCircle(Color(0xFFDC143C), radius = 4.5f, center = Offset(sx, sy))
+                        if (s1[0].isFinite() && s2[0].isFinite()) {
+                            val sx = (w * (s1[0] - xMin) / dx).toFloat()
+                            val sy = (h * (1.0 - (s2[0] - yMin) / dy)).toFloat()
+                            if (sx.isFinite() && sy.isFinite()) {
+                                drawCircle(Color(0xFFDC143C), radius = 4.5f, center = Offset(sx, sy))
+                            }
+                        }
                     }
                 }
             }
