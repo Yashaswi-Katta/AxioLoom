@@ -174,13 +174,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         return false
     }
 
-    private fun parseSymjaDouble(raw: String): Double? {
-        val cleaned = raw.trim()
-            .replace(Regex("""\*10\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*10\*\*(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-        return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
-    }
+    private fun parseSymjaDouble(raw: String): Double? = SymjaNumberParser.parseDouble(raw)
 
     private fun formatCoeffDisplay(raw: String, aliases: Map<String, String>): String {
         var out = raw

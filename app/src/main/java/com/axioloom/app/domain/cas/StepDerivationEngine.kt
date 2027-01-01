@@ -84,6 +84,9 @@ object StepDerivationEngine {
             is MathIntent.FunctionDef -> {
                 deriveExpressionIntermediates(intent.body, bindings, cas, steps)
             }
+            is MathIntent.OdeSolve -> {
+                deriveOdeLaplaceSteps(intent, cas, steps)
+            }
             else -> Unit
         }
 
@@ -282,6 +285,59 @@ object StepDerivationEngine {
             val factoredLatex = cas.evalCommandToLatex(factorCmd, lhsCompiled.latexAliases + rhsCompiled.latexAliases)
             if (factoredLatex.isNotBlank()) {
                 steps.add(DerivationStep("Standard / Factored Form", "$factoredLatex = 0"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
+    }
+
+    private suspend fun deriveOdeLaplaceSteps(
+        intent: MathIntent.OdeSolve,
+        cas: OfflineCasEngine,
+        steps: MutableList<DerivationStep>
+    ) {
+        val p = LinearOdeParser.parse(intent) ?: return
+        if (kotlin.math.abs(p.t0) > 1e-12) return
+        val sSym = if (p.indepVar == "s") "inksvar" else "s"
+        val tSym = SymjaCompiler.encode(p.indepVar)
+        val aliases = mapOf(sSym to "s", tSym to p.indepVar)
+        fun fmt(v: Double): String {
+            val r = kotlin.math.round(v)
+            return if (kotlin.math.abs(v) < 1e15 && kotlin.math.abs(v - r) < 1e-9) {
+                r.toLong().toString()
+            } else {
+                v.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1")
+            }
+        }
+        try {
+            val (numCmd, denCmd, eqLatex) = when {
+                p.isSecondOrder && p.hasIcPair -> {
+                    val num = "(${fmt(p.a * p.y0)})*$sSym + (${fmt(p.a * p.v0 + p.b * p.y0)})"
+                    val den = "(${fmt(p.a)})*$sSym^2 + (${fmt(p.b)})*$sSym + (${fmt(p.c)})"
+                    val eq = "${fmt(p.a)}(s^2 Y(s) - ${fmt(p.y0)}s - ${fmt(p.v0)}) + ${fmt(p.b)}(s Y(s) - ${fmt(p.y0)}) + ${fmt(p.c)} Y(s) = 0"
+                    Triple(num, den, eq)
+                }
+                p.isFirstOrder && p.hasIc0 -> {
+                    val num = "(${fmt(p.b * p.y0)})"
+                    val den = "(${fmt(p.b)})*$sSym + (${fmt(p.c)})"
+                    val eq = "${fmt(p.b)}(s Y(s) - ${fmt(p.y0)}) + ${fmt(p.c)} Y(s) = 0"
+                    Triple(num, den, eq)
+                }
+                else -> return
+            }
+            steps.add(DerivationStep("Laplace Transform of ODE", eqLatex))
+            val ySCmd = "($numCmd)/($denCmd)"
+            val ySLatex = cas.evalCommandToLatex(ySCmd, aliases)
+            steps.add(DerivationStep("Algebraic Solution Y(s)", "Y(s) = $ySLatex"))
+
+            val apartLatex = cas.evalCommandToLatex("Apart($ySCmd, $sSym)", aliases)
+            if (apartLatex != ySLatex && apartLatex.isNotBlank()) {
+                steps.add(DerivationStep("Partial Fraction Decomposition", "Y(s) = $apartLatex"))
+            }
+
+            val invLatex = cas.evalCommandToLatex("InverseLaplaceTransform($ySCmd, $sSym, $tSym)", aliases)
+            if (invLatex.isNotBlank() && !invLatex.contains("InverseLaplaceTransform")) {
+                steps.add(DerivationStep("Inverse Laplace Transform", "${p.depVar}(${p.indepVar}) = $invLatex"))
             }
         } catch (e: CancellationException) {
             throw e

@@ -86,8 +86,13 @@ fun OdeSimulationCard(
     var selectedPreset by remember { mutableStateOf(OdeSystemPreset.VAN_DER_POL) }
     var useCanvasOde by remember(canvasOde) { mutableStateOf(canvasOde != null) }
     var paramSlider by remember { mutableFloatStateOf(1.5f) }
+    var canvasTSpan by remember { mutableFloatStateOf(15.0f) }
     var initialPos by remember { mutableFloatStateOf(0.5f) }
     var selectedViewMode by remember { mutableIntStateOf(0) } // 0 = Time Domain, 1 = Phase Plane
+    val parsedCanvasOde = remember(canvasOde) {
+        canvasOde?.let { com.axioloom.app.domain.model.LinearOdeParser.parse(it) }
+    }
+    val canvasActive = useCanvasOde && canvasOde != null && parsedCanvasOde != null
 
     val trajectory by produceState<OdeTrajectory?>(
         initialValue = null,
@@ -95,15 +100,17 @@ fun OdeSimulationCard(
         useCanvasOde,
         canvasOde,
         paramSlider,
+        canvasTSpan,
         initialPos
     ) {
         value = null
         val job = coroutineContext[kotlinx.coroutines.Job]
         value = withContext(Dispatchers.Default) {
-            if (useCanvasOde && canvasOde != null) {
+            if (canvasActive && canvasOde != null) {
                 OdeNumericalSimulator.simulateLinearHomogeneousOde(
                     ode = canvasOde,
                     fallbackY0 = initialPos.toDouble(),
+                    tSpan = canvasTSpan.toDouble(),
                     isCancelled = { job?.isActive == false }
                 )?.let { return@withContext it }
             }
@@ -152,7 +159,7 @@ fun OdeSimulationCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (useCanvasOde && canvasOde != null) "Canvas ODE IVP" else selectedPreset.title,
+                    text = if (canvasActive) "Canvas ODE IVP" else selectedPreset.title,
                     color = colors.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
@@ -179,7 +186,7 @@ fun OdeSimulationCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (canvasOde != null) {
+                if (canvasOde != null && parsedCanvasOde != null) {
                     UmbraChip(
                         label = "Canvas ODE",
                         isSelected = useCanvasOde,
@@ -362,36 +369,83 @@ fun OdeSimulationCard(
             }
 
             // Sliders
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Param ${String.format(Locale.US, "%.2f", paramSlider)}",
-                    style = UmbraTextStyles.Readout.copy(fontSize = 11.sp),
-                    color = colors.textSecondary,
-                    modifier = Modifier.width(88.dp)
-                )
-                Slider(
-                    value = paramSlider,
-                    onValueChange = { paramSlider = it },
-                    valueRange = 0.1f..5.0f,
-                    colors = umbraSliderColors(),
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            if (canvasActive && parsedCanvasOde != null) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Span ${String.format(Locale.US, "%.1f", canvasTSpan)}",
+                        style = UmbraTextStyles.Readout.copy(fontSize = 11.sp),
+                        color = colors.textSecondary,
+                        modifier = Modifier.width(88.dp)
+                    )
+                    Slider(
+                        value = canvasTSpan,
+                        onValueChange = { canvasTSpan = it },
+                        valueRange = 2.0f..30.0f,
+                        colors = umbraSliderColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (parsedCanvasOde.hasIc0) {
+                    val icSummary = buildString {
+                        append("${parsedCanvasOde.depVar}(${String.format(Locale.US, "%.2f", parsedCanvasOde.t0)}) = ${String.format(Locale.US, "%.2f", parsedCanvasOde.y0)}")
+                        if (parsedCanvasOde.hasIc1) {
+                            append("  ·  ${parsedCanvasOde.depVar}'(${String.format(Locale.US, "%.2f", parsedCanvasOde.t0)}) = ${String.format(Locale.US, "%.2f", parsedCanvasOde.v0)}")
+                        }
+                    }
+                    Text(
+                        text = "ICs from canvas: $icSummary",
+                        style = UmbraTextStyles.Readout.copy(fontSize = 10.sp),
+                        color = colors.textMuted
+                    )
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Init ${parsedCanvasOde.depVar}(0) ${String.format(Locale.US, "%.2f", initialPos)}",
+                            style = UmbraTextStyles.Readout.copy(fontSize = 11.sp),
+                            color = colors.textSecondary,
+                            modifier = Modifier.width(88.dp)
+                        )
+                        Slider(
+                            value = initialPos,
+                            onValueChange = { initialPos = it },
+                            valueRange = -2.0f..2.0f,
+                            colors = umbraSliderColors(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Param ${String.format(Locale.US, "%.2f", paramSlider)}",
+                        style = UmbraTextStyles.Readout.copy(fontSize = 11.sp),
+                        color = colors.textSecondary,
+                        modifier = Modifier.width(88.dp)
+                    )
+                    Slider(
+                        value = paramSlider,
+                        onValueChange = { paramSlider = it },
+                        valueRange = 0.1f..5.0f,
+                        colors = umbraSliderColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Init x₀ ${String.format(Locale.US, "%.2f", initialPos)}",
-                    style = UmbraTextStyles.Readout.copy(fontSize = 11.sp),
-                    color = colors.textSecondary,
-                    modifier = Modifier.width(88.dp)
-                )
-                Slider(
-                    value = initialPos,
-                    onValueChange = { initialPos = it },
-                    valueRange = -2.0f..2.0f,
-                    colors = umbraSliderColors(),
-                    modifier = Modifier.weight(1f)
-                )
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Init x₀ ${String.format(Locale.US, "%.2f", initialPos)}",
+                        style = UmbraTextStyles.Readout.copy(fontSize = 11.sp),
+                        color = colors.textSecondary,
+                        modifier = Modifier.width(88.dp)
+                    )
+                    Slider(
+                        value = initialPos,
+                        onValueChange = { initialPos = it },
+                        valueRange = -2.0f..2.0f,
+                        colors = umbraSliderColors(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }

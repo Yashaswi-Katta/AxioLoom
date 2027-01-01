@@ -1,5 +1,6 @@
 package com.axioloom.app.domain.cas
 
+import com.axioloom.app.domain.cas.SymjaNumberParser.toSymjaLiteral
 import com.axioloom.app.domain.evaluator.FastPlotEvaluator
 import com.axioloom.app.domain.model.MathExpr
 import com.axioloom.app.domain.model.MathIntent
@@ -448,13 +449,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         return validSym to validNum
     }
 
-    private fun parseSymjaDouble(raw: String): Double? {
-        val cleaned = raw.trim()
-            .replace(Regex("""\*10\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*10\*\*(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-        return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
-    }
+    private fun parseSymjaDouble(raw: String): Double? = SymjaNumberParser.parseDouble(raw)
 
     private fun extractSymbolicRootsFromSymja(raw: String, variable: String): List<String> {
         val results = mutableListOf<String>()
@@ -489,7 +484,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         return extractSymbolicRootsFromSymja(raw, variable).mapNotNull { parseSymjaDouble(it) }
     }
 
-    private fun Double.toSymja(): String = this.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1")
+    private fun Double.toSymja(): String = this.toSymjaLiteral()
 
     private val COMPLEX_I_REGEX = Regex("""\bI\b""")
 }

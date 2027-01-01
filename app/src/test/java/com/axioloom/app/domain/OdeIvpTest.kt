@@ -69,8 +69,43 @@ class OdeIvpTest {
             )
             val steps = StepDerivationEngine.deriveSteps(block, BindingSnapshot(), cas)
             assertTrue("Initial problem step should include initial conditions", steps.first().latexExpression.contains("y(0) = 1"))
+            assertTrue(
+                "Expected Laplace Transform derivation step for 2nd-order IVP, got: ${steps.map { it.title }}",
+                steps.any { it.title.contains("Laplace Transform of ODE") }
+            )
         } finally {
             cas.close()
         }
+    }
+
+    @Test
+    fun linearOdeParserAndStrokeEraseHelperWorkOnJvm() {
+        val ode1 = parser.transpile("2y' + 6y = 0, y(0) = 4").intent as MathIntent.OdeSolve
+        val parsed = com.axioloom.app.domain.model.LinearOdeParser.parse(ode1)
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isFirstOrder)
+        assertEquals(2.0, parsed.b, 1e-9)
+        assertEquals(6.0, parsed.c, 1e-9)
+        assertEquals(4.0, parsed.y0, 1e-9)
+        assertTrue(parsed.hasIc0)
+
+        val stroke = com.axioloom.app.domain.model.TimedStroke.fromPoints(
+            listOf(
+                com.axioloom.app.domain.model.InkPoint(0f, 0f, 0L),
+                com.axioloom.app.domain.model.InkPoint(100f, 0f, 100L)
+            )
+        )
+        val hit = com.axioloom.app.domain.clustering.StrokeEraseHelper.findStrokeIdsAt(
+            listOf(stroke),
+            androidx.compose.ui.geometry.Offset(50f, 10f),
+            radiusPx = 15f
+        )
+        assertEquals(setOf(stroke.id), hit)
+        val miss = com.axioloom.app.domain.clustering.StrokeEraseHelper.findStrokeIdsAt(
+            listOf(stroke),
+            androidx.compose.ui.geometry.Offset(50f, 30f),
+            radiusPx = 15f
+        )
+        assertTrue(miss.isEmpty())
     }
 }

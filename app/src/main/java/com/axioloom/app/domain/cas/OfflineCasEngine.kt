@@ -139,49 +139,9 @@ class OfflineCasEngine : Closeable {
     }
 
     private fun trySolveSecondOrderHomogeneousOde(intent: MathIntent.OdeSolve, active: ExprEvaluator): String? {
-        val dep = intent.dependentVar
-        val indep = intent.independentVar
-        val coeffs = doubleArrayOf(0.0, 0.0, 0.0) // [c (order 0), b (order 1), a (order 2)]
-        fun collect(expr: MathExpr, sign: Double): Boolean = when (expr) {
-            is MathExpr.Number -> expr.value.toDoubleOrNull()?.let { it == 0.0 } ?: false
-            is MathExpr.Unary -> collect(expr.value, if (expr.negative) -sign else sign)
-            is MathExpr.Binary -> when (expr.op) {
-                MathExpr.Op.ADD -> collect(expr.left, sign) && collect(expr.right, sign)
-                MathExpr.Op.SUBTRACT -> collect(expr.left, sign) && collect(expr.right, -sign)
-                MathExpr.Op.MULTIPLY -> {
-                    val leftNum = (expr.left as? MathExpr.Number)?.value?.toDoubleOrNull()
-                        ?: (expr.left as? MathExpr.Unary)?.takeIf { it.negative }?.let { (it.value as? MathExpr.Number)?.value?.toDoubleOrNull()?.unaryMinus() }
-                    val rightNum = (expr.right as? MathExpr.Number)?.value?.toDoubleOrNull()
-                        ?: (expr.right as? MathExpr.Unary)?.takeIf { it.negative }?.let { (it.value as? MathExpr.Number)?.value?.toDoubleOrNull()?.unaryMinus() }
-                    when {
-                        leftNum != null -> collect(expr.right, sign * leftNum)
-                        rightNum != null -> collect(expr.left, sign * rightNum)
-                        else -> false
-                    }
-                }
-                else -> false
-            }
-            is MathExpr.Symbol -> {
-                if (expr.name == dep) { coeffs[0] += sign; true } else false
-            }
-            is MathExpr.Derivative -> {
-                if (expr.variable == indep && expr.body is MathExpr.Symbol && (expr.body as MathExpr.Symbol).name == dep && expr.order in 1..2) {
-                    coeffs[expr.order] += sign; true
-                } else false
-            }
-            else -> false
-        }
-        if (!collect(intent.lhs, 1.0) || !collect(intent.rhs, -1.0)) return null
-        val rawA = coeffs[2]
-        if (kotlin.math.abs(rawA) < 1e-12) return null
-        val bn = coeffs[1] / rawA
-        val cn = coeffs[0] / rawA
-        val disc = bn * bn - 4.0 * cn
-        if (!bn.isFinite() || !cn.isFinite() || !disc.isFinite()) return null
-        val x = SymjaCompiler.encode(indep)
-        val y = SymjaCompiler.encode(dep)
-        val discTol = 1e-9 * maxOf(1.0, bn * bn + 4.0 * kotlin.math.abs(cn))
-        if (!discTol.isFinite()) return null
+        val parsed = com.axioloom.app.domain.model.LinearOdeParser.parse(intent) ?: return null
+        val x = SymjaCompiler.encode(parsed.indepVar)
+        val y = SymjaCompiler.encode(parsed.depVar)
         fun fmt(v: Double): String {
             val rounded = kotlin.math.round(v)
             return if (kotlin.math.abs(v) < 1e15 && kotlin.math.abs(v - rounded) < 1e-9) {
@@ -190,30 +150,28 @@ class OfflineCasEngine : Closeable {
                 v.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1")
             }
         }
-        fun evalConst(expr: MathExpr): Double? = when (expr) {
-            is MathExpr.Number -> expr.value.toDoubleOrNull()?.takeIf { it.isFinite() }
-            is MathExpr.Unary -> evalConst(expr.value)?.let { if (expr.negative) -it else it }
-            is MathExpr.Binary -> {
-                val l = evalConst(expr.left)
-                val r = evalConst(expr.right)
-                if (l != null && r != null) when (expr.op) {
-                    MathExpr.Op.ADD -> l + r
-                    MathExpr.Op.SUBTRACT -> l - r
-                    MathExpr.Op.MULTIPLY -> l * r
-                    MathExpr.Op.DIVIDE -> if (r != 0.0) l / r else null
-                    else -> null
-                }?.takeIf { it.isFinite() } else null
+        if (parsed.isFirstOrder) {
+            val r = -parsed.c / parsed.b
+            if (!r.isFinite()) return null
+            val rhs = if (parsed.hasIc0) {
+                val coeff = parsed.y0 * kotlin.math.exp(-r * parsed.t0)
+                if (!coeff.isFinite()) return null
+                "(${fmt(coeff)})*E^(${fmt(r)}*$x)"
+            } else {
+                "C(1)*E^(${fmt(r)}*$x)"
             }
-            else -> null
+            return "$y[$x] -> $rhs"
         }
-
-        val ic0 = intent.initialConditions.firstOrNull { it.order == 0 }
-        val ic1 = intent.initialConditions.firstOrNull { it.order == 1 }
-        val t0 = ic0?.let { evalConst(it.at) }
-        val y0 = ic0?.let { evalConst(it.value) }
-        val t1 = ic1?.let { evalConst(it.at) }
-        val v0 = ic1?.let { evalConst(it.value) }
-        val applyIc = intent.initialConditions.size == 2 && t0 != null && y0 != null && t1 != null && v0 != null && kotlin.math.abs(t0 - t1) < 1e-12
+        val bn = parsed.b / parsed.a
+        val cn = parsed.c / parsed.a
+        val disc = bn * bn - 4.0 * cn
+        if (!bn.isFinite() || !cn.isFinite() || !disc.isFinite()) return null
+        val discTol = 1e-9 * maxOf(1.0, bn * bn + 4.0 * kotlin.math.abs(cn))
+        if (!discTol.isFinite()) return null
+        val applyIc = parsed.hasIcPair
+        val t0 = parsed.t0
+        val y0 = parsed.y0
+        val v0 = parsed.v0
 
         val rhs = when {
             disc > discTol -> {
@@ -223,12 +181,10 @@ class OfflineCasEngine : Closeable {
                 if (applyIc) {
                     val denom = r2 - r1
                     if (kotlin.math.abs(denom) < 1e-12) return null
-                    val c2 = (v0!! - r1 * y0!!) / denom
+                    val c2 = (v0 - r1 * y0) / denom
                     val c1 = y0 - c2
-                    val e1 = kotlin.math.exp(-r1 * t0!!)
-                    val e2 = kotlin.math.exp(-r2 * t0)
-                    val k1 = c1 * e1
-                    val k2 = c2 * e2
+                    val k1 = c1 * kotlin.math.exp(-r1 * t0)
+                    val k2 = c2 * kotlin.math.exp(-r2 * t0)
                     if (!k1.isFinite() || !k2.isFinite()) return null
                     "(${fmt(k1)})*E^(${fmt(r1)}*$x) + (${fmt(k2)})*E^(${fmt(r2)}*$x)"
                 } else {
@@ -239,8 +195,8 @@ class OfflineCasEngine : Closeable {
                 val r = -bn / 2.0
                 if (!r.isFinite()) return null
                 if (applyIc) {
-                    val scale = kotlin.math.exp(-r * t0!!)
-                    val c2 = (v0!! - r * y0!!) * scale
+                    val scale = kotlin.math.exp(-r * t0)
+                    val c2 = (v0 - r * y0) * scale
                     val c1 = y0 * scale - c2 * t0
                     if (!c1.isFinite() || !c2.isFinite()) return null
                     "(${fmt(c1)} + (${fmt(c2)})*$x)*E^(${fmt(r)}*$x)"
@@ -254,9 +210,9 @@ class OfflineCasEngine : Closeable {
                 if (!alpha.isFinite() || !beta.isFinite()) return null
                 val env = if (kotlin.math.abs(alpha) < 1e-9) "" else "E^(${fmt(alpha)}*$x)*"
                 if (applyIc) {
-                    val envAt = kotlin.math.exp(-alpha * t0!!)
-                    val u0 = y0!! * envAt
-                    val du0 = (v0!! - alpha * y0) * envAt
+                    val envAt = kotlin.math.exp(-alpha * t0)
+                    val u0 = y0 * envAt
+                    val du0 = (v0 - alpha * y0) * envAt
                     val cosT = kotlin.math.cos(beta * t0)
                     val sinT = kotlin.math.sin(beta * t0)
                     val c1 = u0 * cosT - (du0 / beta) * sinT
