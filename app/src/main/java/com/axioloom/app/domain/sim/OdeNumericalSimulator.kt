@@ -249,4 +249,89 @@ object OdeNumericalSimulator {
             isCancelled = isCancelled
         )
     }
+
+    /**
+     * Builds an RK45 numeric trajectory for a constant-coefficient 1st/2nd-order linear homogeneous ODE
+     * parsed from the user's canvas (`a*y'' + b*y' + c*y = 0` or `b*y' + c*y = 0`), applying any
+     * numeric initial conditions (`y(t0)=y0`, `y'(t0)=v0`).
+     */
+    fun simulateLinearHomogeneousOde(
+        ode: com.axioloom.app.domain.model.MathIntent.OdeSolve,
+        fallbackY0: Double = 1.0,
+        fallbackV0: Double = 0.0,
+        tSpan: Double = 15.0,
+        isCancelled: () -> Boolean = { false }
+    ): OdeTrajectory? {
+        val dep = ode.dependentVar
+        val indep = ode.independentVar
+        val coeffs = doubleArrayOf(0.0, 0.0, 0.0) // [c, b, a]
+        fun evalConst(expr: com.axioloom.app.domain.model.MathExpr): Double? = when (expr) {
+            is com.axioloom.app.domain.model.MathExpr.Number -> expr.value.toDoubleOrNull()?.takeIf { it.isFinite() }
+            is com.axioloom.app.domain.model.MathExpr.Unary -> evalConst(expr.value)?.let { if (expr.negative) -it else it }
+            is com.axioloom.app.domain.model.MathExpr.Binary -> {
+                val l = evalConst(expr.left); val r = evalConst(expr.right)
+                if (l != null && r != null) when (expr.op) {
+                    com.axioloom.app.domain.model.MathExpr.Op.ADD -> l + r
+                    com.axioloom.app.domain.model.MathExpr.Op.SUBTRACT -> l - r
+                    com.axioloom.app.domain.model.MathExpr.Op.MULTIPLY -> l * r
+                    com.axioloom.app.domain.model.MathExpr.Op.DIVIDE -> if (r != 0.0) l / r else null
+                    else -> null
+                }?.takeIf { it.isFinite() } else null
+            }
+            else -> null
+        }
+        fun collect(expr: com.axioloom.app.domain.model.MathExpr, sign: Double): Boolean = when (expr) {
+            is com.axioloom.app.domain.model.MathExpr.Number -> expr.value.toDoubleOrNull() == 0.0
+            is com.axioloom.app.domain.model.MathExpr.Unary -> collect(expr.value, if (expr.negative) -sign else sign)
+            is com.axioloom.app.domain.model.MathExpr.Binary -> when (expr.op) {
+                com.axioloom.app.domain.model.MathExpr.Op.ADD -> collect(expr.left, sign) && collect(expr.right, sign)
+                com.axioloom.app.domain.model.MathExpr.Op.SUBTRACT -> collect(expr.left, sign) && collect(expr.right, -sign)
+                com.axioloom.app.domain.model.MathExpr.Op.MULTIPLY -> {
+                    val lv = evalConst(expr.left); val rv = evalConst(expr.right)
+                    when {
+                        lv != null -> collect(expr.right, sign * lv)
+                        rv != null -> collect(expr.left, sign * rv)
+                        else -> false
+                    }
+                }
+                else -> false
+            }
+            is com.axioloom.app.domain.model.MathExpr.Symbol -> if (expr.name == dep) { coeffs[0] += sign; true } else false
+            is com.axioloom.app.domain.model.MathExpr.Derivative -> {
+                val bodySym = expr.body as? com.axioloom.app.domain.model.MathExpr.Symbol
+                if (expr.variable == indep && bodySym?.name == dep && expr.order in 1..2) {
+                    coeffs[expr.order] += sign; true
+                } else false
+            }
+            else -> false
+        }
+        if (!collect(ode.lhs, 1.0) || !collect(ode.rhs, -1.0)) return null
+        val ic0 = ode.initialConditions.firstOrNull { it.order == 0 }
+        val ic1 = ode.initialConditions.firstOrNull { it.order == 1 }
+        val t0 = ic0?.let { evalConst(it.at) } ?: 0.0
+        val y0 = ic0?.let { evalConst(it.value) } ?: fallbackY0
+        val v0 = ic1?.let { evalConst(it.value) } ?: fallbackV0
+        if (!t0.isFinite() || !y0.isFinite() || !v0.isFinite() || !tSpan.isFinite() || tSpan <= 0.0) return null
+
+        val c = coeffs[0]; val b = coeffs[1]; val a = coeffs[2]
+        return when {
+            abs(a) > 1e-12 -> integrate(
+                f = { _, s -> doubleArrayOf(s[1], (-b * s[1] - c * s[0]) / a) },
+                initialState = doubleArrayOf(y0, v0),
+                t0 = t0,
+                tMax = t0 + tSpan,
+                variableNames = listOf(dep, "$dep'"),
+                isCancelled = isCancelled
+            )
+            abs(b) > 1e-12 -> integrate(
+                f = { _, s -> doubleArrayOf((-c / b) * s[0]) },
+                initialState = doubleArrayOf(y0),
+                t0 = t0,
+                tMax = t0 + tSpan,
+                variableNames = listOf(dep),
+                isCancelled = isCancelled
+            )
+            else -> null
+        }
+    }
 }

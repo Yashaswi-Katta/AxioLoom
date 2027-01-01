@@ -44,3 +44,9 @@ python export_hmer_to_onnx.py \
 ```
 
 The `--quantize` flag runs dynamic INT8 quantization via `onnxruntime.quantization.quantize_dynamic`, reducing model size by ~4x with minimal accuracy loss for fast on-device inference with XNNPACK on ARM64 devices.
+
+## Extended Target Vocabulary (`hmer_vocab_extended.txt`)
+
+Do **not** modify `app/src/main/assets/hmer/hmer_vocab.txt` in place without also replacing `hmer_decoder.onnx` — the bundled decoder output logit width must match the vocabulary line count (113 tokens).
+
+When training or exporting a real pretrained CROHME / MathWriting / CoMER / Mini-CoMER checkpoint for calculus, ODEs, Laplace/Fourier/Z transforms, and matrices, pair the exported ONNX weights with [`hmer_vocab_extended.txt`](hmer_vocab_extended.txt) (which adds `\partial`, `\mathcal`, `\begin`, `\end`, `\text`, `\operatorname`, `\quad`, matrix environments, hyperbolic/inverse trig, and Greek letters) and sideload the pair via **More Actions → HMER Model Status → Import Custom Model**.

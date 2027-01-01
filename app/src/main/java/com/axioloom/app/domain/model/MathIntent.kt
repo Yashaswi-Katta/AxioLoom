@@ -102,6 +102,10 @@ data class SymbolKey(val name: String, val kind: Kind = Kind.VALUE) {
 
 data class MathEquation(val lhs: MathExpr, val rhs: MathExpr)
 
+data class OdeInitialCondition(val order: Int, val at: MathExpr, val value: MathExpr) {
+    init { require(order >= 0) }
+}
+
 sealed interface MathIntent {
     val isApproximate: Boolean
     data class Assignment(val variableName: String, val rhs: MathExpr, override val isApproximate: Boolean = false) : MathIntent {
@@ -119,7 +123,14 @@ sealed interface MathIntent {
     data class SystemOfEq(val equations: List<MathEquation>, val targetVars: List<String>, override val isApproximate: Boolean = false) : MathIntent {
         init { require(equations.isNotEmpty()); require(targetVars.isNotEmpty() && targetVars.all(::isIdentifier) && targetVars.distinct().size == targetVars.size) }
     }
-    data class OdeSolve(val lhs: MathExpr, val rhs: MathExpr, val dependentVar: String, val independentVar: String, override val isApproximate: Boolean = false) : MathIntent {
+    data class OdeSolve(
+        val lhs: MathExpr,
+        val rhs: MathExpr,
+        val dependentVar: String,
+        val independentVar: String,
+        override val isApproximate: Boolean = false,
+        val initialConditions: List<OdeInitialCondition> = emptyList()
+    ) : MathIntent {
         init { require(isIdentifier(dependentVar)); require(isIdentifier(independentVar)) }
     }
 }
@@ -188,7 +199,11 @@ val MathIntent.referencedSymbols: Set<SymbolKey>
         is MathIntent.EvaluationQuery -> expression.references()
         is MathIntent.EquationSolve -> lhs.references(setOf(targetVar)) + rhs.references(setOf(targetVar))
         is MathIntent.SystemOfEq -> equations.flatMap { it.lhs.references(targetVars.toSet()) + it.rhs.references(targetVars.toSet()) }.toSet()
-        is MathIntent.OdeSolve -> lhs.references(setOf(dependentVar, independentVar)) + rhs.references(setOf(dependentVar, independentVar))
+        is MathIntent.OdeSolve -> {
+            val bound = setOf(dependentVar, independentVar)
+            lhs.references(bound) + rhs.references(bound) +
+                initialConditions.flatMap { it.at.references(bound) + it.value.references(bound) }
+        }
     }
 
 enum class CasMode { SYMBOLIC, NUMERIC }
@@ -237,7 +252,17 @@ object SymjaCompiler {
                 val locals = mapOf(intent.dependentVar to depCall)
                 val lhsRendered = renderOde(intent.lhs, intent.dependentVar, intent.independentVar, depCall, locals)
                 val rhsRendered = renderOde(intent.rhs, intent.dependentVar, intent.independentVar, depCall, locals)
-                "DSolve(($lhsRendered)==($rhsRendered),$depCall,$indep)"
+                if (intent.initialConditions.isEmpty()) {
+                    "DSolve(($lhsRendered)==($rhsRendered),$depCall,$indep)"
+                } else {
+                    val icRendered = intent.initialConditions.map { ic ->
+                        val atExpr = render(ic.at, emptyMap())
+                        val valExpr = render(ic.value, emptyMap())
+                        val lhsIc = if (ic.order == 0) "$dep[$atExpr]" else "Derivative[${ic.order}][$dep][$atExpr]"
+                        "$lhsIc==$valExpr"
+                    }
+                    "DSolve({($lhsRendered)==($rhsRendered),${icRendered.joinToString(",")}},$depCall,$indep)"
+                }
             }
         }
         CompiledExpression(command, aliases.toMap())

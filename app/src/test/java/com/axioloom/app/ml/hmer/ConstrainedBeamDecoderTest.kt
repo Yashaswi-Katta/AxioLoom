@@ -150,4 +150,30 @@ class ConstrainedBeamDecoderTest {
         val best = decoder.bestHypothesis(beamAfterStep2)
         assertEquals(listOf(vocabulary.startId, tokenB, endId), best.tokens)
     }
+
+    @Test
+    fun unbracedFracTracksNumeratorAndDenominatorBeforeAllowingEos() {
+        val fracId = vocabulary.idFor("\\frac")!!
+        val oneId = vocabulary.idFor("1")!!
+        val twoId = vocabulary.idFor("2")!!
+
+        val start = listOf(BeamHypothesis(listOf(vocabulary.startId), 0.0))
+        val logitsFrac = FloatArray(vocabulary.size) { -10f }.apply { this[fracId] = 10f }
+        val afterFrac = decoder.step(start, listOf(logitsFrac), stepIndex = 1, maxSequenceLength = 12)
+        val fracHyp = afterFrac.first { it.tokens.last() == fracId }
+        val maskAfterFrac = decoder.computeSyntaxMask(fracHyp, stepIndex = 1, maxSequenceLength = 12)
+        assertTrue("<eos> must be masked immediately after \\frac", maskAfterFrac[vocabulary.endId])
+
+        val logitsNum = FloatArray(vocabulary.size) { -10f }.apply { this[oneId] = 10f }
+        val afterNum = decoder.step(listOf(fracHyp), listOf(logitsNum), stepIndex = 2, maxSequenceLength = 12)
+        val numHyp = afterNum.first { it.tokens.last() == oneId }
+        val maskAfterNum = decoder.computeSyntaxMask(numHyp, stepIndex = 2, maxSequenceLength = 12)
+        assertTrue("<eos> must be masked after single-token unbraced \\frac numerator", maskAfterNum[vocabulary.endId])
+
+        val logitsDen = FloatArray(vocabulary.size) { -10f }.apply { this[twoId] = 10f }
+        val afterDen = decoder.step(listOf(numHyp), listOf(logitsDen), stepIndex = 3, maxSequenceLength = 12)
+        val denHyp = afterDen.first { it.tokens.last() == twoId }
+        val maskAfterDen = decoder.computeSyntaxMask(denHyp, stepIndex = 3, maxSequenceLength = 12)
+        assertFalse("<eos> must be allowed after unbraced \\frac 1 2 completes", maskAfterDen[vocabulary.endId])
+    }
 }

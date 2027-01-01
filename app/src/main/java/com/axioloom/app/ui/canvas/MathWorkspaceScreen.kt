@@ -78,7 +78,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1447,7 +1449,12 @@ private fun EngineeringWorkbenchPanel(
                                             .fillMaxSize()
                                             .verticalScroll(rememberScrollState())
                                     ) {
-                                        OdeSimulationCard(onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
+                                        val activeOde = (workspace.blocks.firstOrNull { it.id == selectedBlockId }?.intent as? MathIntent.OdeSolve)
+                                            ?: workspace.blocks.mapNotNull { it.intent as? MathIntent.OdeSolve }.firstOrNull()
+                                        OdeSimulationCard(
+                                            canvasOde = activeOde,
+                                            onClose = { onTabSelected(WorkbenchTab.INSPECTOR) }
+                                        )
                                     }
                                 }
                             }
@@ -1899,8 +1906,48 @@ private fun ManualLatexDialog(
     onSubmit: (String) -> Boolean
 ) {
     val colors = UmbraTheme.colors
-    var latex by remember(block.id, block.revision) { mutableStateOf(block.recognizedLatex.orEmpty()) }
+    var field by remember(block.id, block.revision) {
+        val initial = block.recognizedLatex.orEmpty()
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
     var error by remember(block.id, block.revision) { mutableStateOf<String?>(null) }
+
+    val quickSnippets = remember {
+        listOf(
+            "\\frac{}{}" to "frac",
+            "\\sqrt{}" to "sqrt",
+            "\\int_{}^{} \\, dx" to "int",
+            "\\frac{dy}{dx}" to "dy/dx",
+            "y'" to "y'",
+            "y''" to "y''",
+            "\\mathcal{L}\\{ \\}" to "L{}",
+            "\\mathcal{L}^{-1}\\{ \\}" to "L⁻¹{}",
+            "e^{}" to "e^",
+            "\\sin()" to "sin",
+            "\\cos()" to "cos",
+            "\\pi" to "π",
+            "\\infty" to "∞",
+            ", y(0) = 1" to "y(0)=1",
+            ", y'(0) = 0" to "y'(0)=0",
+            "\\begin{pmatrix}  &  \\\\  &  \\end{pmatrix}" to "2×2"
+        )
+    }
+
+    fun insertSnippet(snippet: String) {
+        val text = field.text
+        val selStart = field.selection.min.coerceIn(0, text.length)
+        val selEnd = field.selection.max.coerceIn(0, text.length)
+        val updated = text.substring(0, selStart) + snippet + text.substring(selEnd)
+        val braceIdx = snippet.indexOf("{}")
+        val parenIdx = snippet.indexOf("()")
+        val cursorOffset = when {
+            braceIdx >= 0 -> braceIdx + 1
+            parenIdx >= 0 -> parenIdx + 1
+            else -> snippet.length
+        }
+        field = TextFieldValue(updated, TextRange(selStart + cursorOffset))
+        error = null
+    }
 
     UmbraAlertDialog(
         onDismissRequest = onDismiss,
@@ -1911,6 +1958,7 @@ private fun ManualLatexDialog(
                 label = "Apply",
                 variant = UmbraButtonVariant.PRIMARY,
                 onClick = {
+                    val latex = field.text
                     if (latex.isBlank()) {
                         error = "LaTeX cannot be empty"
                     } else if (latex.length > 4096) {
@@ -1934,8 +1982,8 @@ private fun ManualLatexDialog(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
-                value = latex,
-                onValueChange = { latex = it; error = null },
+                value = field,
+                onValueChange = { field = it; error = null },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("LaTeX") },
                 placeholder = { Text("\\frac{x^2}{2} = 4") },
@@ -1951,6 +1999,21 @@ private fun ManualLatexDialog(
                 maxLines = 4,
                 colors = umbraFieldColors()
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                quickSnippets.forEach { (snippet, label) ->
+                    UmbraChip(
+                        label = label,
+                        isSelected = false,
+                        mono = true,
+                        onClick = { insertSnippet(snippet) }
+                    )
+                }
+            }
             error?.let {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

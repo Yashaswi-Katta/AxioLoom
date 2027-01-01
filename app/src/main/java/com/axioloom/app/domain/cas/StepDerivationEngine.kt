@@ -38,7 +38,16 @@ object StepDerivationEngine {
             is MathIntent.FunctionDef -> "${intent.funcName}(${intent.params.joinToString()}) = ${SymjaCompiler.decode(SymjaCompiler.expression(intent.body).command)}"
             is MathIntent.EquationSolve -> "${SymjaCompiler.decode(SymjaCompiler.expression(intent.lhs).command)} = ${SymjaCompiler.decode(SymjaCompiler.expression(intent.rhs).command)}"
             is MathIntent.SystemOfEq -> intent.equations.joinToString(" \\\\ ") { "${SymjaCompiler.decode(SymjaCompiler.expression(it.lhs).command)} = ${SymjaCompiler.decode(SymjaCompiler.expression(it.rhs).command)}" }
-            is MathIntent.OdeSolve -> "${SymjaCompiler.decode(SymjaCompiler.expression(intent.lhs).command)} = ${SymjaCompiler.decode(SymjaCompiler.expression(intent.rhs).command)}"
+            is MathIntent.OdeSolve -> {
+                val base = "${SymjaCompiler.decode(SymjaCompiler.expression(intent.lhs).command)} = ${SymjaCompiler.decode(SymjaCompiler.expression(intent.rhs).command)}"
+                if (intent.initialConditions.isEmpty()) base else {
+                    val icText = intent.initialConditions.joinToString(", ") { ic ->
+                        val primes = "'".repeat(ic.order)
+                        "${intent.dependentVar}$primes(${SymjaCompiler.decode(SymjaCompiler.expression(ic.at).command)}) = ${SymjaCompiler.decode(SymjaCompiler.expression(ic.value).command)}"
+                    }
+                    "$base, $icText"
+                }
+            }
         }
         steps.add(DerivationStep("Initial Problem", initialLatex))
 

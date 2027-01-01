@@ -104,29 +104,26 @@ jobs:
           retention-days: 14
 
       - name: Setup Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -f "keystore/release.jks" ]; then
-            echo "Using persistent repository release keystore"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using release keystore from GitHub Actions Secrets"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > axioloom-release.jks
+          elif [ -f "keystore/release.jks" ]; then
+            echo "Using persistent repository release keystore (migrate to GitHub Secrets when ready)"
             cp keystore/release.jks axioloom-release.jks
           else
-            echo "Generating fallback keystore"
-            keytool -genkeypair -v \
-              -keystore axioloom-release.jks \
-              -alias axioloom \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass axioloom123 \
-              -keypass axioloom123 \
-              -dname "CN=AxioLoom Offline, OU=Engineering, O=AxioLoom, L=Hyderabad, S=TS, C=IN"
+            echo "::error::No release keystore found. Configure KEYSTORE_BASE64 secret or restore keystore/release.jks."
+            exit 1
           fi
 
       - name: Assemble Signed Debug & Release APKs
         env:
           KEYSTORE_FILE: ${{ github.workspace }}/axioloom-release.jks
-          KEYSTORE_PASSWORD: axioloom123
-          KEY_ALIAS: axioloom
-          KEY_PASSWORD: axioloom123
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'axioloom123' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'axioloom' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'axioloom123' }}
         run: ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
 
       - name: Upload Installable Debug APK

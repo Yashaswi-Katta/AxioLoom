@@ -1,0 +1,20 @@
+# Normalize line endings across Windows and Linux CI
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+gradlew text eol=lf
+*.sh text eol=lf
+
+# Binary assets
+*.jks binary
+*.keystore binary
+*.onnx binary
+*.ort binary
+*.jar binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.apk binary

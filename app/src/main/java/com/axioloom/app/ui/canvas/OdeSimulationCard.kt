@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.axioloom.app.domain.model.MathExpr
+import com.axioloom.app.domain.model.MathIntent
 import com.axioloom.app.domain.sim.OdeNumericalSimulator
 import com.axioloom.app.domain.sim.OdeTrajectory
 import com.axioloom.app.ui.theme.CloseIcon
@@ -78,11 +79,12 @@ enum class OdeSystemPreset(val title: String, val shortLabel: String) {
 @Composable
 fun OdeSimulationCard(
     modifier: Modifier = Modifier,
-    canvasOde: MathExpr? = null,
+    canvasOde: MathIntent.OdeSolve? = null,
     onClose: () -> Unit = {}
 ) {
     val colors = UmbraTheme.colors
     var selectedPreset by remember { mutableStateOf(OdeSystemPreset.VAN_DER_POL) }
+    var useCanvasOde by remember(canvasOde) { mutableStateOf(canvasOde != null) }
     var paramSlider by remember { mutableFloatStateOf(1.5f) }
     var initialPos by remember { mutableFloatStateOf(0.5f) }
     var selectedViewMode by remember { mutableIntStateOf(0) } // 0 = Time Domain, 1 = Phase Plane
@@ -90,12 +92,21 @@ fun OdeSimulationCard(
     val trajectory by produceState<OdeTrajectory?>(
         initialValue = null,
         selectedPreset,
+        useCanvasOde,
+        canvasOde,
         paramSlider,
         initialPos
     ) {
         value = null
         val job = coroutineContext[kotlinx.coroutines.Job]
         value = withContext(Dispatchers.Default) {
+            if (useCanvasOde && canvasOde != null) {
+                OdeNumericalSimulator.simulateLinearHomogeneousOde(
+                    ode = canvasOde,
+                    fallbackY0 = initialPos.toDouble(),
+                    isCancelled = { job?.isActive == false }
+                )?.let { return@withContext it }
+            }
             when (selectedPreset) {
                 OdeSystemPreset.VAN_DER_POL ->
                     OdeNumericalSimulator.vanDerPol(mu = paramSlider.toDouble(), y0 = initialPos.toDouble(), isCancelled = { job?.isActive == false })
@@ -141,7 +152,7 @@ fun OdeSimulationCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = selectedPreset.title,
+                    text = if (useCanvasOde && canvasOde != null) "Canvas ODE IVP" else selectedPreset.title,
                     color = colors.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
@@ -168,11 +179,21 @@ fun OdeSimulationCard(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (canvasOde != null) {
+                    UmbraChip(
+                        label = "Canvas ODE",
+                        isSelected = useCanvasOde,
+                        onClick = { useCanvasOde = true }
+                    )
+                }
                 OdeSystemPreset.values().forEach { preset ->
                     UmbraChip(
                         label = preset.shortLabel,
-                        isSelected = selectedPreset == preset,
-                        onClick = { selectedPreset = preset }
+                        isSelected = !useCanvasOde && selectedPreset == preset,
+                        onClick = {
+                            useCanvasOde = false
+                            selectedPreset = preset
+                        }
                     )
                 }
             }

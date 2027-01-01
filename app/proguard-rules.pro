@@ -40,3 +40,8 @@
 
 # 6. Log4j
 -keep class org.apache.logging.log4j.** { *; }
+
+# 7. Kotlin metadata, generics, and AxioLoom AST/domain models
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keep class com.axioloom.app.domain.model.** { *; }
+-keep class com.axioloom.app.ml.hmer.** { *; }

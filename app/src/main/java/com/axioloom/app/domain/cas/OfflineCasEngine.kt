@@ -190,24 +190,82 @@ class OfflineCasEngine : Closeable {
                 v.toString().replace(Regex("[eE]([+-]?[0-9]+)"), "*^$1")
             }
         }
+        fun evalConst(expr: MathExpr): Double? = when (expr) {
+            is MathExpr.Number -> expr.value.toDoubleOrNull()?.takeIf { it.isFinite() }
+            is MathExpr.Unary -> evalConst(expr.value)?.let { if (expr.negative) -it else it }
+            is MathExpr.Binary -> {
+                val l = evalConst(expr.left)
+                val r = evalConst(expr.right)
+                if (l != null && r != null) when (expr.op) {
+                    MathExpr.Op.ADD -> l + r
+                    MathExpr.Op.SUBTRACT -> l - r
+                    MathExpr.Op.MULTIPLY -> l * r
+                    MathExpr.Op.DIVIDE -> if (r != 0.0) l / r else null
+                    else -> null
+                }?.takeIf { it.isFinite() } else null
+            }
+            else -> null
+        }
+
+        val ic0 = intent.initialConditions.firstOrNull { it.order == 0 }
+        val ic1 = intent.initialConditions.firstOrNull { it.order == 1 }
+        val t0 = ic0?.let { evalConst(it.at) }
+        val y0 = ic0?.let { evalConst(it.value) }
+        val t1 = ic1?.let { evalConst(it.at) }
+        val v0 = ic1?.let { evalConst(it.value) }
+        val applyIc = intent.initialConditions.size == 2 && t0 != null && y0 != null && t1 != null && v0 != null && kotlin.math.abs(t0 - t1) < 1e-12
+
         val rhs = when {
             disc > discTol -> {
                 val r1 = (-bn + kotlin.math.sqrt(disc)) / 2.0
                 val r2 = (-bn - kotlin.math.sqrt(disc)) / 2.0
                 if (!r1.isFinite() || !r2.isFinite()) return null
-                "C(1)*E^(${fmt(r1)}*$x) + C(2)*E^(${fmt(r2)}*$x)"
+                if (applyIc) {
+                    val denom = r2 - r1
+                    if (kotlin.math.abs(denom) < 1e-12) return null
+                    val c2 = (v0!! - r1 * y0!!) / denom
+                    val c1 = y0 - c2
+                    val e1 = kotlin.math.exp(-r1 * t0!!)
+                    val e2 = kotlin.math.exp(-r2 * t0)
+                    val k1 = c1 * e1
+                    val k2 = c2 * e2
+                    if (!k1.isFinite() || !k2.isFinite()) return null
+                    "(${fmt(k1)})*E^(${fmt(r1)}*$x) + (${fmt(k2)})*E^(${fmt(r2)}*$x)"
+                } else {
+                    "C(1)*E^(${fmt(r1)}*$x) + C(2)*E^(${fmt(r2)}*$x)"
+                }
             }
             kotlin.math.abs(disc) <= discTol -> {
                 val r = -bn / 2.0
                 if (!r.isFinite()) return null
-                "(C(1) + C(2)*$x)*E^(${fmt(r)}*$x)"
+                if (applyIc) {
+                    val scale = kotlin.math.exp(-r * t0!!)
+                    val c2 = (v0!! - r * y0!!) * scale
+                    val c1 = y0 * scale - c2 * t0
+                    if (!c1.isFinite() || !c2.isFinite()) return null
+                    "(${fmt(c1)} + (${fmt(c2)})*$x)*E^(${fmt(r)}*$x)"
+                } else {
+                    "(C(1) + C(2)*$x)*E^(${fmt(r)}*$x)"
+                }
             }
             else -> {
                 val alpha = -bn / 2.0
                 val beta = kotlin.math.sqrt(-disc) / 2.0
                 if (!alpha.isFinite() || !beta.isFinite()) return null
                 val env = if (kotlin.math.abs(alpha) < 1e-9) "" else "E^(${fmt(alpha)}*$x)*"
-                "${env}(C(1)*Cos(${fmt(beta)}*$x) + C(2)*Sin(${fmt(beta)}*$x))"
+                if (applyIc) {
+                    val envAt = kotlin.math.exp(-alpha * t0!!)
+                    val u0 = y0!! * envAt
+                    val du0 = (v0!! - alpha * y0) * envAt
+                    val cosT = kotlin.math.cos(beta * t0)
+                    val sinT = kotlin.math.sin(beta * t0)
+                    val c1 = u0 * cosT - (du0 / beta) * sinT
+                    val c2 = u0 * sinT + (du0 / beta) * cosT
+                    if (!c1.isFinite() || !c2.isFinite()) return null
+                    "${env}((${fmt(c1)})*Cos(${fmt(beta)}*$x) + (${fmt(c2)})*Sin(${fmt(beta)}*$x))"
+                } else {
+                    "${env}(C(1)*Cos(${fmt(beta)}*$x) + C(2)*Sin(${fmt(beta)}*$x))"
+                }
             }
         }
         return "$y[$x] -> $rhs"

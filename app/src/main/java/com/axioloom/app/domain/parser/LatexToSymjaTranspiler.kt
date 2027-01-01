@@ -120,49 +120,105 @@ class LatexToSymjaTranspiler {
             expect(targets.isNotEmpty(), "No unbound variables in equation system")
             MathIntent.SystemOfEq(equations, targets, approximate)
         } else {
-            val halves = splitTop(tokens, Kind.EQUAL)
-            expect(halves.size <= 2, "Only a definition followed by one terminal equals sign is supported")
-            if (halves.size == 1) MathIntent.EvaluationQuery(parse(tokens, boundSymbols), approximate) else {
-                expect(halves.all { it.isNotEmpty() }, "Missing side of equation")
-                val signature = functionSignature(halves[0])
-                val rhsScope = if (signature != null) signature.second.toSet() else emptySet()
-                val rhs = parse(halves[1], boundSymbols, rhsScope)
-                val rhsDerivs = findOdeDerivatives(rhs)
-                if (signature != null && solveTarget == null &&
-                    rhsDerivs.none { it.body is MathExpr.Symbol && it.body.name == signature.first }
-                ) {
-                    MathIntent.FunctionDef(signature.first, signature.second, rhs, approximate)
+            val segments = splitTop(tokens, Kind.COMMA)
+            if (segments.size >= 2 && segments.all { it.isNotEmpty() }) {
+                val baseIntent = parseSingleStatement(segments[0], boundSymbols, solveTarget, approximate)
+                if (baseIntent is MathIntent.OdeSolve) {
+                    val ics = segments.drop(1).map { seg -> parseOdeInitialCondition(seg, baseIntent.dependentVar, boundSymbols) }
+                    baseIntent.copy(initialConditions = ics)
                 } else {
-                    val lhs = parse(halves[0], boundSymbols)
-                    val lhsDeriv = findOdeDerivatives(lhs).firstOrNull { it.body is MathExpr.Symbol }
-                    val lhsRefs = lhs.references()
-                    val odeDeriv = lhsDeriv ?: rhsDerivs.firstOrNull {
-                        it.body is MathExpr.Symbol && lhsRefs.any { ref -> ref.name == it.body.name }
-                    }
-                    if (odeDeriv != null && odeDeriv.body is MathExpr.Symbol) {
-                        val depVar = (odeDeriv.body as MathExpr.Symbol).name
-                        val indepVar = odeDeriv.variable
-                        MathIntent.OdeSolve(lhs, rhs, depVar, indepVar, approximate)
-                    } else if (lhs is MathExpr.Symbol && SymbolKey(lhs.name) !in rhs.references() && solveTarget == null) {
-                        MathIntent.Assignment(lhs.name, rhs, approximate)
-                    } else {
-                        val candidates = (lhs.references() + rhs.references()).filter {
-                            it.kind == SymbolKey.Kind.VALUE && it.name !in boundSymbols
-                        }.map { it.name }.distinct().sorted()
-                        val target = if (solveTarget != null) {
-                            solveTarget
-                        } else if (candidates.size > 1) {
-                            throw AmbiguousSolveVariableException(candidates)
-                        } else {
-                            candidates.singleOrNull()
-                        }
-                        expect(target != null, "Select one solve variable; candidates: ${candidates.joinToString()}")
-                        MathIntent.EquationSolve(lhs, rhs, requireNotNull(target), approximate)
-                    }
+                    throw MathParseException("Comma-separated clauses are only supported for ODE initial conditions")
                 }
+            } else {
+                parseSingleStatement(tokens, boundSymbols, solveTarget, approximate)
             }
         }
         return TranspiledMath(clean, intent)
+    }
+
+    private fun parseSingleStatement(
+        tokens: List<Token>,
+        boundSymbols: Set<String>,
+        solveTarget: String?,
+        approximate: Boolean
+    ): MathIntent {
+        val halves = splitTop(tokens, Kind.EQUAL)
+        expect(halves.size <= 2, "Only a definition followed by one terminal equals sign is supported")
+        return if (halves.size == 1) MathIntent.EvaluationQuery(parse(tokens, boundSymbols), approximate) else {
+            expect(halves.all { it.isNotEmpty() }, "Missing side of equation")
+            val signature = functionSignature(halves[0])
+            val rhsScope = if (signature != null) signature.second.toSet() else emptySet()
+            val rhs = parse(halves[1], boundSymbols, rhsScope)
+            val rhsDerivs = findOdeDerivatives(rhs)
+            if (signature != null && solveTarget == null &&
+                rhsDerivs.none { it.body is MathExpr.Symbol && it.body.name == signature.first }
+            ) {
+                MathIntent.FunctionDef(signature.first, signature.second, rhs, approximate)
+            } else {
+                val lhs = parse(halves[0], boundSymbols)
+                val lhsDeriv = findOdeDerivatives(lhs).firstOrNull { it.body is MathExpr.Symbol }
+                val lhsRefs = lhs.references()
+                val odeDeriv = lhsDeriv ?: rhsDerivs.firstOrNull {
+                    it.body is MathExpr.Symbol && lhsRefs.any { ref -> ref.name == it.body.name }
+                }
+                if (odeDeriv != null && odeDeriv.body is MathExpr.Symbol) {
+                    val depVar = (odeDeriv.body as MathExpr.Symbol).name
+                    val indepVar = odeDeriv.variable
+                    MathIntent.OdeSolve(lhs, rhs, depVar, indepVar, approximate)
+                } else if (lhs is MathExpr.Symbol && SymbolKey(lhs.name) !in rhs.references() && solveTarget == null) {
+                    MathIntent.Assignment(lhs.name, rhs, approximate)
+                } else {
+                    val candidates = (lhs.references() + rhs.references()).filter {
+                        it.kind == SymbolKey.Kind.VALUE && it.name !in boundSymbols
+                    }.map { it.name }.distinct().sorted()
+                    val target = if (solveTarget != null) {
+                        solveTarget
+                    } else if (candidates.size > 1) {
+                        throw AmbiguousSolveVariableException(candidates)
+                    } else {
+                        candidates.singleOrNull()
+                    }
+                    expect(target != null, "Select one solve variable; candidates: ${candidates.joinToString()}")
+                    MathIntent.EquationSolve(lhs, rhs, requireNotNull(target), approximate)
+                }
+            }
+        }
+    }
+
+    private fun parseOdeInitialCondition(
+        tokens: List<Token>,
+        dependentVar: String,
+        boundSymbols: Set<String>
+    ): OdeInitialCondition {
+        val halves = splitTop(tokens, Kind.EQUAL)
+        expect(halves.size == 2 && halves.all { it.isNotEmpty() }, "Each initial condition must have the form $dependentVar(x0) = v0")
+        val lhsTokens = halves[0]
+        val lpIdx = lhsTokens.indexOfFirst { it.kind == Kind.LP }
+        expect(lpIdx >= 1 && lhsTokens.last().kind == Kind.RP, "Invalid initial condition target for $dependentVar")
+        val nameTok = lhsTokens[0]
+        expect(nameTok.kind == Kind.NAME, "Expected dependent variable $dependentVar in initial condition")
+        var idx = 1
+        val depName = if (idx + 1 < lpIdx && lhsTokens[idx].kind == Kind.UNDER) {
+            val sub = lhsTokens[idx + 1]
+            idx += 2
+            "${nameTok.text}_${sub.text}"
+        } else {
+            nameTok.text
+        }
+        expect(depName == dependentVar, "Initial condition variable '$depName' does not match ODE variable '$dependentVar'")
+        var order = 0
+        while (idx < lpIdx && lhsTokens[idx].kind == Kind.PRIME) {
+            order++
+            idx++
+        }
+        expect(idx == lpIdx, "Unexpected token before '(' in initial condition")
+        val atTokens = lhsTokens.subList(lpIdx + 1, lhsTokens.lastIndex)
+        expect(atTokens.isNotEmpty(), "Missing initial condition point in $dependentVar(...)")
+        return OdeInitialCondition(
+            order = order,
+            at = parse(atTokens, boundSymbols),
+            value = parse(halves[1], boundSymbols)
+        )
     }
 
     private fun functionSignature(tokens: List<Token>): Pair<String, List<String>>? {
