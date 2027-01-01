@@ -1,7 +1,6 @@
 package com.axioloom.app.domain.parser
 
 import com.axioloom.app.domain.model.*
-import com.axioloom.app.domain.logic.KarnaughMinimizer
 
 open class MathParseException(message: String) : IllegalArgumentException(message)
 
@@ -14,50 +13,12 @@ data class TranspiledMath(val cleanLatex: String, val intent: MathIntent) {
 
 /** A deliberately bounded math grammar, not a permissive TeX or Symja program interpreter. */
 class LatexToSymjaTranspiler {
-    private fun sopToMathExpr(sopLatex: String): MathExpr {
-            val trimmed = sopLatex.trim()
-            if (trimmed == "0" || trimmed == "1") return MathExpr.Number(trimmed)
-            if (isIdentifier(trimmed)) return MathExpr.Symbol(trimmed)
-            val terms = trimmed.split("+").map { it.trim() }.filter { it.isNotEmpty() }
-            if (terms.isEmpty()) return MathExpr.Number("0")
-
-            val factorRegex = SOP_FACTOR_REGEX
-            val termExprs = terms.map { term ->
-                val factors = factorRegex.findAll(term).map { match ->
-                    val notVar = match.groups[1]?.value
-                    val plainVar = match.groups[2]?.value
-                    if (notVar != null && isIdentifier(notVar)) {
-                        MathExpr.Call("Not", listOf(MathExpr.Symbol(notVar)))
-                    } else if (plainVar != null && isIdentifier(plainVar)) {
-                        MathExpr.Symbol(plainVar)
-                    } else {
-                        MathExpr.Number("1")
-                    }
-                }.toList()
-                if (factors.isEmpty()) {
-                    MathExpr.Number("1")
-                } else {
-                    factors.reduce { acc, factor -> MathExpr.Binary(MathExpr.Op.MULTIPLY, acc, factor) }
-                }
-            }
-            return termExprs.reduce { acc, termExpr -> MathExpr.Binary(MathExpr.Op.ADD, acc, termExpr) }
-        }
     fun transpile(latex: String, boundSymbols: Set<String> = emptySet(), solveTarget: String? = null): TranspiledMath {
         require(latex.length <= 8192) { "Recognition output exceeds 8192 characters" }
         require(solveTarget == null || isIdentifier(solveTarget)) { "Invalid solve target" }
         var clean = latex.trim()
         if (clean.startsWith("$$") && clean.endsWith("$$") && clean.length >= 4) clean = clean.substring(2, clean.length - 2)
         else if (clean.startsWith('$') && clean.endsWith('$') && clean.length >= 2) clean = clean.substring(1, clean.length - 1)
-        val kmapRegex = KMAP_REGEX
-        if (kmapRegex.containsMatchIn(clean)) {
-            val kmapResult = KarnaughMinimizer.parseKmapCommand(clean)
-            if (kmapResult != null) {
-                return TranspiledMath(
-                    cleanLatex = kmapResult.minimalSopLatex,
-                    intent = MathIntent.EvaluationQuery(sopToMathExpr(kmapResult.minimalSopLatex), false)
-                )
-            }
-        }
         clean = com.axioloom.app.domain.model.EngineeringConstants.expandSiSuffixes(clean)
         clean = clean.replace(TEX_FORMATTING_REGEX, "")
             .replace("\\{", "{")
@@ -918,8 +879,6 @@ class LatexToSymjaTranspiler {
     }
 
     private companion object {
-        val KMAP_REGEX = Regex("""(?:\\operatorname\s*\{\s*kmap\s*\}|\bkmap\b)""", RegexOption.IGNORE_CASE)
-        val SOP_FACTOR_REGEX = Regex("""\\overline\{([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)?)\}|([a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)?)""")
         val TEX_FORMATTING_REGEX = Regex("""\\(?:left|right|quad|qquad)(?![A-Za-z])""")
         val PUNCTUATION_SPACING_REGEX = Regex("""\\[,;:!]""")
         val LE_REGEX = Regex("""\\(?:le|leq)(?![a-zA-Z])""")
@@ -943,7 +902,7 @@ class LatexToSymjaTranspiler {
         val FOURIER_REGEX = Regex("""\\mathcal\s*(?:\{\s*F\s*\}|F\b)""")
         val DEG_REGEX = Regex("""\\operatorname\s*\{\s*deg\s*\}\s*\(([^)]+)\)""")
         val RAD_REGEX = Regex("""\\operatorname\s*\{\s*rad\s*\}\s*\(([^)]+)\)""")
-        val FONT_WRAPPERS_REGEX = Regex("""\\(?:vec|mathbf|boldsymbol|mathrm|text)\s*\{([^\\}]+)\}""")
+        val FONT_WRAPPERS_REGEX = Regex("""\\(?:vec|mathbf|boldsymbol|mathrm|text)\s*\{([^\\\}]+)\}""")
         val MATHRM_D_REGEX = Regex("""\\mathrm\s*\{\s*d\s*\}""")
         val ILAPLACE_REGEX = Regex("""\\mathcal\s*(?:\{\s*L\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*L\s*\}|L\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")
         val IZTRANS_REGEX = Regex("""\\mathcal\s*(?:\{\s*Z\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*Z\s*\}|Z\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")

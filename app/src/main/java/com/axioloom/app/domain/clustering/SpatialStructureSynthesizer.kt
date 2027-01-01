@@ -269,20 +269,4 @@ class SpatialStructureSynthesizer(
             null
         }
     }
-
-    /**
-     * Synthesizes 2-column spatial cell clusters into a list of (x, y) DataPoints for regression.
-     */
-    fun synthesizeDataTable(cells: List<CellCluster>): List<com.axioloom.app.domain.stats.DataPoint>? {
-        if (cells.size < 4) return null
-        val grid = alignGrid(cells)
-        if (grid.size < 2 || !grid.all { it.size == 2 }) return null
-        val points = mutableListOf<com.axioloom.app.domain.stats.DataPoint>()
-        for (row in grid) {
-            val x = row[0].latex.trim().toDoubleOrNull() ?: return null
-            val y = row[1].latex.trim().toDoubleOrNull() ?: return null
-            points.add(com.axioloom.app.domain.stats.DataPoint(x, y))
-        }
-        return points
-    }
 }

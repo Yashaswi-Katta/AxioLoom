@@ -33,9 +33,6 @@ fun DryInkCanvas(
     viewport: ViewportState,
     selectedBlockId: java.util.UUID?,
     fastNumericOverrides: Map<java.util.UUID, com.axioloom.app.domain.dag.FastNumericResult> = emptyMap(),
-    activeSchematic: com.axioloom.app.domain.circuit.RecognizedSchematic? = null,
-    mnaResult: com.axioloom.app.domain.circuit.MnaResult? = null,
-    dimensionalWarnings: Map<java.util.UUID, List<com.axioloom.app.domain.units.DimensionalMismatchWarning>> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val strokeRenderer = remember { runCatching { CanvasStrokeRenderer.create() }.getOrNull() }
@@ -152,7 +149,7 @@ fun DryInkCanvas(
                     // In-canvas clear status feedback when block has an error
                     if (status is BlockStatus.Error) {
                         val errorMsg = status.message
-                        val shortMsg = if (errorMsg.length > 26) errorMsg.take(23) + "..." else errorMsg
+                        val shortMsg = if (errorMsg.length > 64) errorMsg.take(61) + "..." else errorMsg
                         val errTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = android.graphics.Color.rgb(245, 140, 150)
                             textSize = 10f / viewport.scale
@@ -204,53 +201,6 @@ fun DryInkCanvas(
                             targetHeight = block.medianStrokeHeight.coerceAtLeast(24f),
                             color = android.graphics.Color.rgb(245, 180, 89)
                         )
-                    }
-
-                    // Dimensional Unit Mismatch Warning Badge
-                    val warnings = dimensionalWarnings[block.id]
-                    if (!warnings.isNullOrEmpty()) {
-                        val warningText = "[!] ${warnings.first().message}"
-                        val warnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            color = android.graphics.Color.rgb(212, 81, 92) // Crimson
-                            textSize = 12f / viewport.scale
-                            typeface = android.graphics.Typeface.MONOSPACE
-                        }
-                        canvas.drawText(warningText, bounds.left, bounds.top - 6f, warnPaint)
-                    }
-                }
-
-                // Render Schematic Node Voltages from MNA Solver
-                if (activeSchematic != null && mnaResult != null) {
-                    val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.argb(235, 14, 15, 17)
-                        style = Paint.Style.FILL
-                    }
-                    val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.rgb(245, 180, 89) // Amber
-                        style = Paint.Style.STROKE
-                        strokeWidth = 1.2f / viewport.scale
-                    }
-                    val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.rgb(234, 234, 234)
-                        textSize = 12f / viewport.scale
-                        typeface = android.graphics.Typeface.MONOSPACE
-                    }
-
-                    for ((nodeId, pos) in activeSchematic.nodePositions) {
-                        val vStr = mnaResult.nodeVoltages[nodeId] ?: if (nodeId == 0) "0 V" else "V$nodeId"
-                        val label = "V$nodeId: $vStr"
-                        val textWidth = badgeTextPaint.measureText(label)
-                        val textHeight = 13f / viewport.scale
-                        val padding = 5f / viewport.scale
-
-                        val bLeft = pos.x + 8f
-                        val bTop = pos.y - textHeight - padding * 2
-                        val bRight = bLeft + textWidth + padding * 2
-                        val bBottom = pos.y
-
-                        canvas.drawRect(RectF(bLeft, bTop, bRight, bBottom), badgeBgPaint)
-                        canvas.drawRect(RectF(bLeft, bTop, bRight, bBottom), badgeBorderPaint)
-                        canvas.drawText(label, bLeft + padding, bBottom - padding - 2f, badgeTextPaint)
                     }
                 }
             } finally {

@@ -52,45 +52,35 @@ object WorkspaceTemplates {
         )
     )
 
-    val AC_CIRCUITS = EngineeringTemplate(
-        id = "ac_circuits",
-        title = "AC Circuit & Phasor Analysis",
-        category = "ECE",
-        description = "Resistor and complex reactive load in parallel with phasor evaluation.",
+    val DIFFERENTIAL_EQUATIONS = EngineeringTemplate(
+        id = "ode_basics",
+        title = "Differential Equations (ODE)",
+        category = "ODE",
+        description = "First-order and second-order linear ordinary differential equations.",
         blockSpecs = listOf(
-            TemplateBlockSpec(latex = "R_1 = 100", bounds = Rect(80f, 80f, 280f, 150f)),
-            TemplateBlockSpec(latex = "Z_L = 50 \\angle 45", bounds = Rect(80f, 190f, 340f, 260f)),
-            TemplateBlockSpec(latex = "Z_{eq} = R_1 \\parallel Z_L =", bounds = Rect(80f, 300f, 460f, 380f))
+            TemplateBlockSpec(latex = "y' = y", bounds = Rect(80f, 80f, 260f, 140f)),
+            TemplateBlockSpec(latex = "y'' + y = 0", bounds = Rect(80f, 180f, 320f, 240f)),
+            TemplateBlockSpec(latex = "y' + 2*y = 4", bounds = Rect(80f, 280f, 340f, 340f))
         )
     )
 
-    val CONTROL_SYSTEMS = EngineeringTemplate(
-        id = "control_systems",
-        title = "Control Systems (s-Domain & Bode)",
-        category = "Controls",
-        description = "2nd order underdamped transfer function H(s) with Bode and complex s-plane pole-zero map.",
+    val LAPLACE_TRANSFORMS = EngineeringTemplate(
+        id = "laplace_basics",
+        title = "Laplace & Inverse Laplace",
+        category = "Transforms",
+        description = "Common forward and inverse Laplace transforms.",
         blockSpecs = listOf(
-            TemplateBlockSpec(latex = "H(s) = \\frac{100}{s^2 + 12*s + 100}", bounds = Rect(80f, 80f, 480f, 200f))
-        )
-    )
-
-    val DIGITAL_LOGIC_DSP = EngineeringTemplate(
-        id = "logic_dsp",
-        title = "Digital Logic & Discrete DSP",
-        category = "DSP & Logic",
-        description = "4-variable Karnaugh Map minimization and discrete-time linear convolution.",
-        blockSpecs = listOf(
-            TemplateBlockSpec(latex = "\\operatorname{kmap}(4, \\sum m(0, 1, 2, 5, 8, 9, 10))", bounds = Rect(80f, 80f, 520f, 180f)),
-            TemplateBlockSpec(latex = "\\{1, 2, 1\\} \\ast \\{1, -1\\} =", bounds = Rect(80f, 220f, 450f, 300f))
+            TemplateBlockSpec(latex = "\\mathcal{L}{t} =", bounds = Rect(80f, 80f, 300f, 140f)),
+            TemplateBlockSpec(latex = "\\mathcal{L}{e^{-2*t}} =", bounds = Rect(80f, 180f, 340f, 240f)),
+            TemplateBlockSpec(latex = "\\mathcal{L}^{-1}{\\frac{1}{s+1}} =", bounds = Rect(80f, 280f, 400f, 360f))
         )
     )
 
     val ALL_TEMPLATES = listOf(
         CALCULUS_MVT,
         LINEAR_ALGEBRA,
-        AC_CIRCUITS,
-        CONTROL_SYSTEMS,
-        DIGITAL_LOGIC_DSP
+        DIFFERENTIAL_EQUATIONS,
+        LAPLACE_TRANSFORMS
     )
 
     fun instantiateTemplate(template: EngineeringTemplate): InkWorkspaceState {

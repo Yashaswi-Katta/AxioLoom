@@ -62,7 +62,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     private val rasterizer = StrokeBitmapRasterizer()
     private val hmerEngine = OnnxHmerEngine(application.applicationContext)
     val prototypeClassifier = SymbolPrototypeClassifier(application.applicationContext)
-    val mnaSolver = com.axioloom.app.domain.circuit.SymbolicMnaSolver(cas)
     val spatialSynthesizer = com.axioloom.app.domain.clustering.SpatialStructureSynthesizer(parser)
     val calculusAnalyzer = com.axioloom.app.domain.cas.CalculusTheoremAnalyzer(cas)
     val matrixAnalyzer = com.axioloom.app.domain.cas.MatrixAnalyzer(cas)
@@ -81,9 +80,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     private val mutablePhysicalConstantsEnabled = MutableStateFlow(false)
     private val mutableCasMode = MutableStateFlow(CasMode.SYMBOLIC)
     private val mutableTelemetry = MutableStateFlow(com.axioloom.app.ui.canvas.SubsystemTelemetry())
-    private val mutableActiveSchematic = MutableStateFlow<com.axioloom.app.domain.circuit.RecognizedSchematic?>(null)
-    private val mutableMnaResult = MutableStateFlow<com.axioloom.app.domain.circuit.MnaResult?>(null)
-    private val mutableDimensionalWarnings = MutableStateFlow<Map<UUID, List<com.axioloom.app.domain.units.DimensionalMismatchWarning>>>(emptyMap())
 
     private val mutablePages = MutableStateFlow<List<NotebookPageMeta>>(emptyList())
     private val mutableCurrentPage = MutableStateFlow<NotebookPageMeta?>(null)
@@ -100,14 +96,12 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     val physicalConstantsEnabled: StateFlow<Boolean> = mutablePhysicalConstantsEnabled.asStateFlow()
     val casMode: StateFlow<CasMode> = mutableCasMode.asStateFlow()
     val telemetry: StateFlow<com.axioloom.app.ui.canvas.SubsystemTelemetry> = mutableTelemetry.asStateFlow()
-    val activeSchematic: StateFlow<com.axioloom.app.domain.circuit.RecognizedSchematic?> = mutableActiveSchematic.asStateFlow()
-    val mnaResult: StateFlow<com.axioloom.app.domain.circuit.MnaResult?> = mutableMnaResult.asStateFlow()
-    val dimensionalWarnings: StateFlow<Map<UUID, List<com.axioloom.app.domain.units.DimensionalMismatchWarning>>> = mutableDimensionalWarnings.asStateFlow()
     val pages: StateFlow<List<NotebookPageMeta>> = mutablePages.asStateFlow()
     val currentPage: StateFlow<NotebookPageMeta?> = mutableCurrentPage.asStateFlow()
     val isHmerNeuralReady = MutableStateFlow(false)
 
     private var autoSaveJob: Job? = null
+    private lateinit var warmupJob: Job
     private val pageMutex = Mutex()
 
     private val coordinator = HmerRecognitionCoordinator(
@@ -123,7 +117,7 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     init {
-        val warmupJob = viewModelScope.launch(Dispatchers.Default) {
+        warmupJob = viewModelScope.launch(Dispatchers.Default) {
             try {
                 cas.warmUp()
                 val avail = hmerEngine.open()
@@ -506,6 +500,7 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
     private fun handleRecognitionOutcome(ticket: BlockRevision, outcome: BlockRecognitionOutcome) {
         viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (::warmupJob.isInitialized) warmupJob.join()
             val currentState = mutableInkWorkspace.value
             val targetBlock = currentState.blocks.firstOrNull { it.id == ticket.blockId } ?: return@launch
             if (targetBlock.ticket != ticket) return@launch
@@ -579,23 +574,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                                         } catch (_: Exception) {}
                                     }
                                 }
-                            }
-                        }
-
-                        // Dimensional Consistency Check
-                        val exprToCheck = when (val inT = transpiled.intent) {
-                            is MathIntent.EvaluationQuery -> inT.expression
-                            is MathIntent.Assignment -> inT.rhs
-                            is MathIntent.FunctionDef -> inT.body
-                            is MathIntent.EquationSolve -> inT.lhs
-                            else -> null
-                        }
-                        if (exprToCheck != null) {
-                            val dimRes = com.axioloom.app.domain.units.DimensionalAnalyzer.analyze(exprToCheck)
-                            if (dimRes.warnings.isNotEmpty()) {
-                                mutableDimensionalWarnings.update { it + (ticket.blockId to dimRes.warnings) }
-                            } else {
-                                mutableDimensionalWarnings.update { it - ticket.blockId }
                             }
                         }
 
@@ -912,31 +890,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun solveCurrentSchematic() {
-        viewModelScope.launch(Dispatchers.Default) {
-            val current = mutableInkWorkspace.value
-            val schematic = com.axioloom.app.domain.circuit.SchematicStrokeRecognizer.recognize(
-                strokes = current.strokes,
-                equationBlocks = current.blocks
-            )
-            mutableActiveSchematic.value = schematic
-            if (schematic.elements.isNotEmpty()) {
-                try {
-                    val bindings = graph.state.value.toBindingSnapshot()
-                    val res = mnaSolver.solve(schematic.elements, bindings = bindings)
-                    mutableMnaResult.value = res
-                } catch (e: Exception) {
-                    mutableInputError.value = "Schematic MNA error: ${e.message}"
-                }
-            }
-        }
-    }
-
-    fun clearActiveSchematic() {
-        mutableActiveSchematic.value = null
-        mutableMnaResult.value = null
-    }
-
     fun createNewPage(title: String = "Untitled") {
         autoSaveJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
@@ -1056,17 +1009,6 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             val synth = spatialSynthesizer.synthesizeMatrix(state.strokes, cellClusters) ?: return@launch
             insertEquationTemplate(synth.latex, synth.bounds.topLeft)
         }
-    }
-
-    fun fitDataTableFromWorkspace(): com.axioloom.app.domain.stats.LinearRegressionResult? {
-        val state = mutableInkWorkspace.value
-        val cellClusters = state.blocks.filter { it.recognizedLatex?.isNotBlank() == true }.map {
-            com.axioloom.app.domain.clustering.CellCluster(it.bounds, it.recognizedLatex.orEmpty(), it.strokeIds)
-        }
-        val points = spatialSynthesizer.synthesizeDataTable(cellClusters) ?: return null
-        val result = com.axioloom.app.domain.stats.DataRegressionEngine.linearRegression(points)
-        insertEquationTemplate(result.equationLatex, androidx.compose.ui.geometry.Offset(100f, 100f))
-        return result
     }
 
     override fun onCleared() {

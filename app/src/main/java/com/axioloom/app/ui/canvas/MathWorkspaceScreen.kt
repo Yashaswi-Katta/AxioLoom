@@ -1,6 +1,5 @@
 package com.axioloom.app.ui.canvas
 
-import com.axioloom.app.domain.logic.KarnaughMinimizer
 
 import android.graphics.BitmapFactory
 import android.widget.Toast
@@ -74,10 +73,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.axioloom.app.domain.cas.DerivationStep
-import com.axioloom.app.domain.cas.TransferFunctionAnalysis
-import com.axioloom.app.domain.cas.TransferFunctionAnalyzer
-import com.axioloom.app.domain.codegen.CPrecision
-import com.axioloom.app.domain.codegen.EmbeddedCGenerator
 import com.axioloom.app.domain.dag.FastNumericResult
 import com.axioloom.app.domain.export.MarkdownExporter
 import com.axioloom.app.domain.export.PdfTheme
@@ -105,14 +100,9 @@ import com.axioloom.app.ui.theme.InspectorIcon
 import com.axioloom.app.ui.theme.KMapIcon
 import com.axioloom.app.ui.theme.OdeIcon
 import com.axioloom.app.ui.theme.PlotIcon
-import com.axioloom.app.ui.theme.RfSmithIcon
-import com.axioloom.app.ui.theme.RootLocusIcon
-import com.axioloom.app.ui.theme.SchematicIcon
 import com.axioloom.app.ui.theme.StepsIcon
-import com.axioloom.app.ui.theme.Surface3DIcon
 import com.axioloom.app.ui.theme.TemplatesIcon
 import com.axioloom.app.ui.theme.UmbraColors
-import com.axioloom.app.ui.theme.VectorFieldIcon
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -121,25 +111,12 @@ import java.util.UUID
 enum class WorkbenchTab(val label: String) {
     INSPECTOR("Inspector"),
     STEPS("Steps"),
-    PLOT("Plot 2D/3D"),
-    CONTROL("Control (Bode/RL)"),
-    RF_SMITH("RF Smith"),
-    CIRCUIT("Circuit MNA"),
-    KMAP("Logic K-Map"),
-    CODE("C99 Code")
+    PLOT("Plot & ODE")
 }
 
 enum class PlotSubTab(val label: String) {
-    CURVE_1D("1D Curve"),
-    SURFACE_3D("3D Surface"),
-    VECTOR("Vector Field"),
-    DSP("Discrete DSP"),
-    ODE("RK45 ODE")
-}
-
-enum class ControlSubTab(val label: String) {
-    BODE("Bode & S-Plane"),
-    ROOT_LOCUS("Root-Locus & Nyquist")
+    CURVE_1D("2D Curve"),
+    ODE("ODE Sim")
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -175,9 +152,6 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
     val pages by viewModel.pages.collectAsState()
     val currentPage by viewModel.currentPage.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
-    val activeSchematic by viewModel.activeSchematic.collectAsState()
-    val mnaResult by viewModel.mnaResult.collectAsState()
-    val dimensionalWarnings by viewModel.dimensionalWarnings.collectAsState()
     val coroutineScope = rememberCoroutineScope()
 
     val viewport = remember { ViewportState() }
@@ -186,13 +160,10 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
 
     var activeWorkbenchTab by remember { mutableStateOf(WorkbenchTab.INSPECTOR) }
     var plotSubTab by remember { mutableStateOf(PlotSubTab.CURVE_1D) }
-    var controlSubTab by remember { mutableStateOf(ControlSubTab.BODE) }
     var isRibbonExpanded by remember { mutableStateOf(false) }
 
     var showTelemetryHud by remember { mutableStateOf(false) }
     var showTemplateDialog by remember { mutableStateOf(false) }
-    var showCodeExportDialog by remember { mutableStateOf(false) }
-    var codeExportBlock by remember { mutableStateOf<EquationBlock?>(null) }
 
     var showRadialMenu by remember { mutableStateOf(false) }
     var radialScreenPos by remember { mutableStateOf(Offset.Zero) }
@@ -240,77 +211,6 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
     val selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
     val activeFunctionDef = (selectedBlock?.intent as? MathIntent.FunctionDef)
         ?: (workspace.blocks.mapNotNull { it.intent as? MathIntent.FunctionDef }.firstOrNull())
-    val activeTransferFunction = remember(selectedBlock?.intent, workspace.blocks) {
-        selectedBlock?.intent?.let { TransferFunctionAnalyzer.analyze(it) }
-            ?: workspace.blocks.firstNotNullOfOrNull { it.intent?.let { intent -> TransferFunctionAnalyzer.analyze(intent) } }
-    }
-
-    val active3DExpr = remember(selectedBlock?.intent, workspace.blocks) {
-        (selectedBlock?.intent as? MathIntent.FunctionDef)?.body
-            ?: workspace.blocks.firstNotNullOfOrNull { (it.intent as? MathIntent.FunctionDef)?.body }
-            ?: MathExpr.Binary(
-                MathExpr.Op.SUBTRACT,
-                MathExpr.Binary(MathExpr.Op.POWER, MathExpr.Symbol("x"), MathExpr.Number("2")),
-                MathExpr.Binary(MathExpr.Op.POWER, MathExpr.Symbol("y"), MathExpr.Number("2"))
-            )
-    }
-
-    val (activePExpr, activeQExpr) = remember(selectedBlock?.intent, workspace.blocks) {
-        var foundP: MathExpr? = null
-        var foundQ: MathExpr? = null
-
-        val candidateExprs = mutableListOf<MathExpr>()
-        selectedBlock?.intent?.let { intent ->
-            when (intent) {
-                is MathIntent.EvaluationQuery -> candidateExprs.add(intent.expression)
-                is MathIntent.Assignment -> candidateExprs.add(intent.rhs)
-                else -> Unit
-            }
-        }
-        workspace.blocks.forEach { block ->
-            when (val intent = block.intent) {
-                is MathIntent.EvaluationQuery -> candidateExprs.add(intent.expression)
-                is MathIntent.Assignment -> candidateExprs.add(intent.rhs)
-                is MathIntent.FunctionDef -> {
-                    if (intent.funcName.equals("P", ignoreCase = true)) foundP = intent.body
-                    if (intent.funcName.equals("Q", ignoreCase = true)) foundQ = intent.body
-                }
-                else -> Unit
-            }
-        }
-
-        for (expr in candidateExprs) {
-            if (expr is MathExpr.Matrix) {
-                if (expr.rows.size == 1 && expr.rows[0].size >= 2) {
-                    foundP = expr.rows[0][0]
-                    foundQ = expr.rows[0][1]
-                    break
-                } else if (expr.rows.size >= 2 && expr.rows[0].size == 1) {
-                    foundP = expr.rows[0][0]
-                    foundQ = expr.rows[1][0]
-                    break
-                }
-            } else if (expr is MathExpr.Divergence && expr.vectorField is MathExpr.Matrix) {
-                val m = expr.vectorField as MathExpr.Matrix
-                if (m.rows.isNotEmpty() && m.rows[0].size >= 2) {
-                    foundP = m.rows[0][0]
-                    foundQ = m.rows[0][1]
-                    break
-                }
-            } else if (expr is MathExpr.Curl && expr.vectorField is MathExpr.Matrix) {
-                val m = expr.vectorField as MathExpr.Matrix
-                if (m.rows.isNotEmpty() && m.rows[0].size >= 2) {
-                    foundP = m.rows[0][0]
-                    foundQ = m.rows[0][1]
-                    break
-                }
-            }
-        }
-
-        val finalP = foundP ?: MathExpr.Binary(MathExpr.Op.SUBTRACT, MathExpr.Symbol("y"), MathExpr.Number("0"))
-        val finalQ = foundQ ?: MathExpr.Binary(MathExpr.Op.SUBTRACT, MathExpr.Number("0"), MathExpr.Symbol("x"))
-        finalP to finalQ
-    }
 
     LaunchedEffect(Unit) {
         com.axioloom.app.StartupLogger.logStage(context, com.axioloom.app.StartupLogger.STAGE_READY)
@@ -686,48 +586,11 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                 icon = { tint -> EraserIcon(tint = tint) }
             )
             UmbraToolTab(
-                label = "Schematic",
-                isActive = toolMode == CanvasToolMode.SCHEMATIC,
-                onClick = {
-                    viewModel.setToolMode(CanvasToolMode.SCHEMATIC)
-                    activeWorkbenchTab = WorkbenchTab.CIRCUIT
-                    isRibbonExpanded = true
-                },
-                icon = { tint -> SchematicIcon(tint = tint) }
-            )
-            UmbraToolTab(
-                label = "SI Constants",
-                isActive = physicalConstantsEnabled,
-                onClick = viewModel::togglePhysicalConstants,
-                icon = { tint -> ConstantsIcon(tint = tint) }
-            )
-            UmbraToolTab(
                 label = "Templates",
                 isActive = showTemplateDialog,
                 onClick = { showTemplateDialog = true },
                 icon = { tint -> TemplatesIcon(tint = tint) }
             )
-            if (toolMode == CanvasToolMode.SCHEMATIC) {
-                Surface(
-                    onClick = { viewModel.solveCurrentSchematic() },
-                    color = UmbraColors.BgActiveAmber,
-                    shape = RoundedCornerShape(3.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderAmber),
-                    modifier = Modifier.height(28.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Solve Schematic",
-                            color = UmbraColors.AccentAmber,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
         }
 
         // -----------------------------------------------------------------
@@ -745,10 +608,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             graph = graph,
                             viewport = viewport,
                             selectedBlockId = selectedBlockId,
-                            fastNumericOverrides = fastNumericOverrides,
-                            activeSchematic = activeSchematic,
-                            mnaResult = mnaResult,
-                            dimensionalWarnings = dimensionalWarnings
+                            fastNumericOverrides = fastNumericOverrides
                         )
                         WetInkOverlay(
                             viewport = viewport,
@@ -802,26 +662,17 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             recognitionMessages = recognitionMessages,
                             selectedBlockId = selectedBlockId,
                             fastNumericOverrides = fastNumericOverrides,
-                            activeTransferFunction = activeTransferFunction,
-                            active3DExpr = active3DExpr,
-                            activePExpr = activePExpr,
-                            activeQExpr = activeQExpr,
                             boundValues = boundValues,
                             activeFunctionDef = activeFunctionDef,
-                            dimensionalWarnings = dimensionalWarnings,
                             derivationSteps = derivationSteps,
                             isDerivationLoading = isDerivationLoading,
                             activeTab = activeWorkbenchTab,
                             onTabSelected = { activeWorkbenchTab = it },
                             plotSubTab = plotSubTab,
                             onPlotSubTabSelected = { plotSubTab = it },
-                            controlSubTab = controlSubTab,
-                            onControlSubTabSelected = { controlSubTab = it },
                             onSelectBlock = {
                                 selectedBlockId = it.id
-                                if (it.intent?.let { inT -> TransferFunctionAnalyzer.analyze(inT) } != null) {
-                                    activeWorkbenchTab = WorkbenchTab.CONTROL
-                                } else if (it.intent is MathIntent.FunctionDef) {
+                                if (it.intent is MathIntent.FunctionDef) {
                                     activeWorkbenchTab = WorkbenchTab.PLOT
                                 }
                             },
@@ -836,17 +687,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             onParameterScrub = viewModel::onParameterSliderScrub,
                             onParameterRelease = viewModel::onParameterSliderRelease,
                             onSelectAlternative = viewModel::selectBlockAlternative,
-                            onGenerateCode = { block ->
-                                codeExportBlock = block
-                                showCodeExportDialog = true
-                            },
-                            onSetToolMode = viewModel::setToolMode,
-                            onSolveSchematic = viewModel::solveCurrentSchematic,
-                            mnaSolver = viewModel.mnaSolver,
-                            activeSchematic = activeSchematic,
-                            mnaResult = mnaResult,
-                            onSynthesizeMatrix = viewModel::synthesizeMatrixFromWorkspace,
-                            onFitDataTable = { viewModel.fitDataTableFromWorkspace() }
+                            onSynthesizeMatrix = viewModel::synthesizeMatrixFromWorkspace
                         )
                     }
                 }
@@ -859,10 +700,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                             graph = graph,
                             viewport = viewport,
                             selectedBlockId = selectedBlockId,
-                            fastNumericOverrides = fastNumericOverrides,
-                            activeSchematic = activeSchematic,
-                            mnaResult = mnaResult,
-                            dimensionalWarnings = dimensionalWarnings
+                            fastNumericOverrides = fastNumericOverrides
                         )
                         WetInkOverlay(
                             viewport = viewport,
@@ -989,11 +827,6 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                                                     WorkbenchTab.INSPECTOR -> InspectorIcon(tint = tint)
                                                     WorkbenchTab.STEPS -> StepsIcon(tint = tint)
                                                     WorkbenchTab.PLOT -> PlotIcon(tint = tint)
-                                                    WorkbenchTab.CONTROL -> ControlIcon(tint = tint)
-                                                    WorkbenchTab.CIRCUIT -> CircuitIcon(tint = tint)
-                                                    WorkbenchTab.RF_SMITH -> RfSmithIcon(tint = tint)
-                                                    WorkbenchTab.KMAP -> KMapIcon(tint = tint)
-                                                    WorkbenchTab.CODE -> CodeIcon(tint = tint)
                                                 }
                                             }
                                         )
@@ -1018,26 +851,17 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                                         recognitionMessages = recognitionMessages,
                                         selectedBlockId = selectedBlockId,
                                         fastNumericOverrides = fastNumericOverrides,
-                                        activeTransferFunction = activeTransferFunction,
-                                        active3DExpr = active3DExpr,
-                                        activePExpr = activePExpr,
-                                        activeQExpr = activeQExpr,
                                         boundValues = boundValues,
                                         activeFunctionDef = activeFunctionDef,
-                                        dimensionalWarnings = dimensionalWarnings,
                                         derivationSteps = derivationSteps,
                                         isDerivationLoading = isDerivationLoading,
                                         activeTab = activeWorkbenchTab,
                                         onTabSelected = { activeWorkbenchTab = it },
                                         plotSubTab = plotSubTab,
                                         onPlotSubTabSelected = { plotSubTab = it },
-                                        controlSubTab = controlSubTab,
-                                        onControlSubTabSelected = { controlSubTab = it },
                                         onSelectBlock = {
                                             selectedBlockId = it.id
-                                            if (it.intent?.let { inT -> TransferFunctionAnalyzer.analyze(inT) } != null) {
-                                                activeWorkbenchTab = WorkbenchTab.CONTROL
-                                            } else if (it.intent is MathIntent.FunctionDef) {
+                                            if (it.intent is MathIntent.FunctionDef) {
                                                 activeWorkbenchTab = WorkbenchTab.PLOT
                                             }
                                         },
@@ -1052,17 +876,7 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
                                         onParameterScrub = viewModel::onParameterSliderScrub,
                                         onParameterRelease = viewModel::onParameterSliderRelease,
                                         onSelectAlternative = viewModel::selectBlockAlternative,
-                                        onGenerateCode = { block ->
-                                            codeExportBlock = block
-                                            showCodeExportDialog = true
-                                        },
-                                        onSetToolMode = viewModel::setToolMode,
-                                        onSolveSchematic = viewModel::solveCurrentSchematic,
-                                        mnaSolver = viewModel.mnaSolver,
-                                        activeSchematic = activeSchematic,
-                                        mnaResult = mnaResult,
-                                        onSynthesizeMatrix = viewModel::synthesizeMatrixFromWorkspace,
-                                        onFitDataTable = { viewModel.fitDataTableFromWorkspace() }
+                                        onSynthesizeMatrix = viewModel::synthesizeMatrixFromWorkspace
                                     )
                                 }
                             }
@@ -1244,15 +1058,6 @@ fun MathWorkspaceScreen(viewModel: AxioLoomViewModel) {
         )
     }
 
-    if (showCodeExportDialog && codeExportBlock != null) {
-        CodeExportDialog(
-            block = codeExportBlock!!,
-            onDismiss = {
-                showCodeExportDialog = false
-                codeExportBlock = null
-            }
-        )
-    }
 }
 
 /**
@@ -1267,21 +1072,14 @@ private fun EngineeringWorkbenchPanel(
     recognitionMessages: Map<UUID, String>,
     selectedBlockId: UUID?,
     fastNumericOverrides: Map<UUID, FastNumericResult>,
-    activeTransferFunction: TransferFunctionAnalysis?,
-    active3DExpr: MathExpr,
-    activePExpr: MathExpr,
-    activeQExpr: MathExpr,
     boundValues: Map<String, Double>,
     activeFunctionDef: MathIntent.FunctionDef?,
-    dimensionalWarnings: Map<UUID, List<com.axioloom.app.domain.units.DimensionalMismatchWarning>>,
     derivationSteps: List<DerivationStep>,
     isDerivationLoading: Boolean,
     activeTab: WorkbenchTab,
     onTabSelected: (WorkbenchTab) -> Unit,
     plotSubTab: PlotSubTab,
     onPlotSubTabSelected: (PlotSubTab) -> Unit,
-    controlSubTab: ControlSubTab,
-    onControlSubTabSelected: (ControlSubTab) -> Unit,
     onSelectBlock: (EquationBlock) -> Unit,
     onManualBlock: (EquationBlock) -> Unit,
     onToggleDisplayMode: (UUID) -> Unit,
@@ -1291,14 +1089,7 @@ private fun EngineeringWorkbenchPanel(
     onParameterScrub: (String, Double) -> Unit,
     onParameterRelease: (UUID, String, Double) -> Unit,
     onSelectAlternative: (UUID, String) -> Unit,
-    onGenerateCode: (EquationBlock) -> Unit,
-    onSetToolMode: (CanvasToolMode) -> Unit,
-    onSolveSchematic: () -> Unit,
-    mnaSolver: com.axioloom.app.domain.circuit.SymbolicMnaSolver,
-    activeSchematic: com.axioloom.app.domain.circuit.RecognizedSchematic? = null,
-    mnaResult: com.axioloom.app.domain.circuit.MnaResult? = null,
-    onSynthesizeMatrix: () -> Unit = {},
-    onFitDataTable: () -> Unit = {}
+    onSynthesizeMatrix: () -> Unit = {}
 ) {
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
         // -----------------------------------------------------------------
@@ -1321,11 +1112,6 @@ private fun EngineeringWorkbenchPanel(
                             WorkbenchTab.INSPECTOR -> InspectorIcon(tint = tint)
                             WorkbenchTab.STEPS -> StepsIcon(tint = tint)
                             WorkbenchTab.PLOT -> PlotIcon(tint = tint)
-                            WorkbenchTab.CONTROL -> ControlIcon(tint = tint)
-                            WorkbenchTab.CIRCUIT -> CircuitIcon(tint = tint)
-                            WorkbenchTab.RF_SMITH -> RfSmithIcon(tint = tint)
-                            WorkbenchTab.KMAP -> KMapIcon(tint = tint)
-                            WorkbenchTab.CODE -> CodeIcon(tint = tint)
                         }
                     }
                 )
@@ -1351,32 +1137,7 @@ private fun EngineeringWorkbenchPanel(
                         icon = { tint ->
                             when (subTab) {
                                 PlotSubTab.CURVE_1D -> Curve1DIcon(tint = tint)
-                                PlotSubTab.SURFACE_3D -> Surface3DIcon(tint = tint)
-                                PlotSubTab.VECTOR -> VectorFieldIcon(tint = tint)
-                                PlotSubTab.DSP -> DspStemIcon(tint = tint)
                                 PlotSubTab.ODE -> OdeIcon(tint = tint)
-                            }
-                        }
-                    )
-                }
-            }
-        } else if (activeTab == WorkbenchTab.CONTROL) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ControlSubTab.values().forEach { subTab ->
-                    UmbraSubModeTile(
-                        label = subTab.label,
-                        isActive = controlSubTab == subTab,
-                        onClick = { onControlSubTabSelected(subTab) },
-                        icon = { tint ->
-                            when (subTab) {
-                                ControlSubTab.BODE -> BodeIcon(tint = tint)
-                                ControlSubTab.ROOT_LOCUS -> RootLocusIcon(tint = tint)
                             }
                         }
                     )
@@ -1418,12 +1179,7 @@ private fun EngineeringWorkbenchPanel(
                             text = when (activeTab) {
                                 WorkbenchTab.INSPECTOR -> "INSPECTOR / SYMBOL GRAPH"
                                 WorkbenchTab.STEPS -> "CALCULUS / DERIVATION STEPS"
-                                WorkbenchTab.PLOT -> "MATH / VISUALIZATION"
-                                WorkbenchTab.CONTROL -> "CONTROL / FREQUENCY ANALYSIS"
-                                WorkbenchTab.RF_SMITH -> "RF / SMITH IMPEDANCE"
-                                WorkbenchTab.CIRCUIT -> "CIRCUIT / SYMBOLIC MNA"
-                                WorkbenchTab.KMAP -> "LOGIC / KARNAUGH SYNTHESIS"
-                                WorkbenchTab.CODE -> "CODEGEN / EMBEDDED C99"
+                                WorkbenchTab.PLOT -> "2D PLOT & ODE SIMULATION"
                             },
                             color = UmbraColors.TextMuted,
                             fontFamily = FontFamily.Monospace,
@@ -1461,7 +1217,6 @@ private fun EngineeringWorkbenchPanel(
                                 recognitionMessages = recognitionMessages,
                                 selectedBlockId = selectedBlockId,
                                 fastNumericOverrides = fastNumericOverrides,
-                                dimensionalWarnings = dimensionalWarnings,
                                 onSelect = onSelectBlock,
                                 onManual = onManualBlock,
                                 onToggleDisplayMode = onToggleDisplayMode,
@@ -1471,9 +1226,7 @@ private fun EngineeringWorkbenchPanel(
                                 onParameterScrub = onParameterScrub,
                                 onParameterRelease = onParameterRelease,
                                 onSelectAlternative = onSelectAlternative,
-                                onGenerateCode = onGenerateCode,
-                                onSynthesizeMatrix = onSynthesizeMatrix,
-                                onFitDataTable = onFitDataTable
+                                onSynthesizeMatrix = onSynthesizeMatrix
                             )
                         }
                         WorkbenchTab.STEPS -> {
@@ -1498,102 +1251,10 @@ private fun EngineeringWorkbenchPanel(
                                             EmptyWorkbenchCard("Define a function f(x) = ... on the canvas to view 1D plot.")
                                         }
                                     }
-                                    PlotSubTab.SURFACE_3D -> {
-                                        Surface3DPlotCard(expr = active3DExpr, boundValues = boundValues, onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
-                                    }
-                                    PlotSubTab.VECTOR -> {
-                                        VectorFieldPlotCard(pExpr = activePExpr, qExpr = activeQExpr, boundValues = boundValues, onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
-                                    }
-                                    PlotSubTab.DSP -> {
-                                        DiscreteStemPlotCard(onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
-                                    }
                                     PlotSubTab.ODE -> {
                                         OdeSimulationCard(onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
                                     }
                                 }
-                            }
-                        }
-                        WorkbenchTab.CONTROL -> {
-                            Box(Modifier.fillMaxSize()) {
-                                if (activeTransferFunction != null) {
-                                    when (controlSubTab) {
-                                        ControlSubTab.BODE -> TransferFunctionAnalyzerCard(analysis = activeTransferFunction, onDismiss = { onTabSelected(WorkbenchTab.INSPECTOR) })
-                                        ControlSubTab.ROOT_LOCUS -> RootLocusNyquistCard(analysis = activeTransferFunction, onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
-                                    }
-                                } else {
-                                    EmptyWorkbenchCard("Draw a transfer function rational expression in s (e.g. H(s) = 10 / (s^2 + 3s + 2)) to analyze Bode, Poles/Zeros, and Root-Locus.")
-                                }
-                            }
-                        }
-                        WorkbenchTab.RF_SMITH -> {
-                            SmithChartCard(onClose = { onTabSelected(WorkbenchTab.INSPECTOR) })
-                        }
-                        WorkbenchTab.CIRCUIT -> {
-                            Column(Modifier.fillMaxSize()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        onClick = { onSetToolMode(CanvasToolMode.SCHEMATIC) },
-                                        color = UmbraColors.BgSurface,
-                                        shape = RoundedCornerShape(3.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderSubtle),
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            SchematicIcon(tint = UmbraColors.TextSecondary)
-                                            Text("Draw Schematic", fontSize = 11.sp, color = UmbraColors.TextSecondary)
-                                        }
-                                    }
-                                    Surface(
-                                        onClick = onSolveSchematic,
-                                        color = UmbraColors.BgActiveAmber,
-                                        shape = RoundedCornerShape(3.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderAmber),
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("Solve Schematic", color = UmbraColors.AccentAmber, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                                        }
-                                    }
-                                }
-                                Box(Modifier.weight(1f).fillMaxWidth()) {
-                                    CircuitSolverSheet(
-                                        solver = mnaSolver,
-                                        onDismiss = { onTabSelected(WorkbenchTab.INSPECTOR) },
-                                        activeSchematic = activeSchematic,
-                                        externalMnaResult = mnaResult
-                                    )
-                                }
-                            }
-                        }
-                        WorkbenchTab.KMAP -> {
-                            val targetBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
-                                ?: workspace.blocks.firstOrNull { it.recognizedLatex?.contains("kmap", ignoreCase = true) == true }
-                            val kmapParams = targetBlock?.recognizedLatex?.let { KarnaughMinimizer.parseKmapParams(it) }
-                            KarnaughMapCard(
-                                onDismiss = { onTabSelected(WorkbenchTab.INSPECTOR) },
-                                initialNumVars = kmapParams?.numVars ?: 4,
-                                initialMinterms = kmapParams?.minterms ?: setOf(0, 1, 2, 5, 8, 9, 10),
-                                initialDontCares = kmapParams?.dontCares ?: emptySet()
-                            )
-                        }
-                        WorkbenchTab.CODE -> {
-                            val targetBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
-                                ?: workspace.blocks.firstOrNull { it.intent != null }
-                            if (targetBlock != null) {
-                                EmbeddedCodeWorkbenchCard(block = targetBlock, onOpenFullExport = { onGenerateCode(targetBlock) })
-                            } else {
-                                EmptyWorkbenchCard("Select an equation block on the canvas to synthesize embedded C99 / Arduino / ESP32 code.")
                             }
                         }
                     }
@@ -1831,99 +1492,6 @@ private fun StepsTabContent(
     }
 }
 
-@Composable
-private fun EmbeddedCodeWorkbenchCard(
-    block: EquationBlock,
-    onOpenFullExport: () -> Unit
-) {
-    val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
-    var precision by remember { mutableStateOf(CPrecision.FLOAT) }
-
-    val codePreview = remember(block.intent, precision) {
-        val intent = block.intent
-        when {
-            intent is MathIntent.EvaluationQuery -> {
-                EmbeddedCGenerator.generateMathFunction(intent.expression, functionName = "eval_math", precision = precision)
-            }
-            intent is MathIntent.Assignment -> {
-                EmbeddedCGenerator.generateMathFunction(intent.rhs, functionName = "calculate_${intent.variableName}", precision = precision)
-            }
-            intent is MathIntent.FunctionDef -> {
-                EmbeddedCGenerator.generateMathFunction(intent.body, functionName = intent.funcName, precision = precision)
-            }
-            else -> null
-        }
-    }
-
-    Surface(
-        color = UmbraColors.BgElevated,
-        shape = RoundedCornerShape(3.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderSubtle),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        Column(Modifier.fillMaxSize().padding(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Embedded C99 / ESP32 Synthesizer", color = UmbraColors.AccentAmberDim, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilterChip(
-                        selected = precision == CPrecision.FLOAT,
-                        onClick = { precision = CPrecision.FLOAT },
-                        label = { Text("float", fontSize = 10.sp) }
-                    )
-                    FilterChip(
-                        selected = precision == CPrecision.DOUBLE,
-                        onClick = { precision = CPrecision.DOUBLE },
-                        label = { Text("double", fontSize = 10.sp) }
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-
-            if (codePreview != null) {
-                Surface(
-                    color = UmbraColors.BgRecessed,
-                    shape = RoundedCornerShape(3.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderSubtle),
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(8.dp).verticalScroll(rememberScrollState())) {
-                        Text(
-                            text = codePreview.sourceCode,
-                            color = Color(0xFF81C784),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(codePreview.sourceCode))
-                        Toast.makeText(context, "Copied C99 source to clipboard", Toast.LENGTH_SHORT).show()
-                    }) {
-                        Text("Copy C Source", color = UmbraColors.AccentAmber, fontSize = 11.sp)
-                    }
-                    TextButton(onClick = onOpenFullExport) {
-                        Text("Full .h / .ino Dialog →", color = UmbraColors.AccentAmberDim, fontSize = 11.sp)
-                    }
-                }
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Select a formula or transfer function to synthesize firmware code.", color = UmbraColors.TextMuted, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun InspectorTabContent(
@@ -1932,7 +1500,6 @@ private fun InspectorTabContent(
     recognitionMessages: Map<UUID, String>,
     selectedBlockId: UUID?,
     fastNumericOverrides: Map<UUID, FastNumericResult>,
-    dimensionalWarnings: Map<UUID, List<com.axioloom.app.domain.units.DimensionalMismatchWarning>>,
     onSelect: (EquationBlock) -> Unit,
     onManual: (EquationBlock) -> Unit,
     onToggleDisplayMode: (UUID) -> Unit,
@@ -1942,9 +1509,7 @@ private fun InspectorTabContent(
     onParameterScrub: (String, Double) -> Unit,
     onParameterRelease: (UUID, String, Double) -> Unit,
     onSelectAlternative: (UUID, String) -> Unit,
-    onGenerateCode: (EquationBlock) -> Unit,
-    onSynthesizeMatrix: () -> Unit = {},
-    onFitDataTable: () -> Unit = {}
+    onSynthesizeMatrix: () -> Unit = {}
 ) {
     Column(Modifier.fillMaxSize()) {
         // Workspace Synthesis actions
@@ -1972,14 +1537,6 @@ private fun InspectorTabContent(
                 border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderSubtle)
             ) {
                 Text("Synthesize Matrix", modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 10.sp, color = UmbraColors.TextSecondary)
-            }
-            Surface(
-                onClick = onFitDataTable,
-                color = UmbraColors.BgElevated,
-                shape = RoundedCornerShape(3.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, UmbraColors.BorderSubtle)
-            ) {
-                Text("Fit Data Table", modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 10.sp, color = UmbraColors.TextSecondary)
             }
         }
         val selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
@@ -2015,9 +1572,6 @@ private fun InspectorTabContent(
                         color = UmbraColors.AccentAmber
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { onGenerateCode(selectedBlock) }) {
-                            Text("C Code", color = UmbraColors.AccentAmberDim, style = MaterialTheme.typography.labelSmall)
-                        }
                         FilterChip(
                             selected = selectedBlock.displayMode == BlockDisplayMode.TYPESET,
                             onClick = { onToggleDisplayMode(selectedBlock.id) },
@@ -2150,10 +1704,6 @@ private fun InspectorTabContent(
                             }
                             message?.let {
                                 Text("Provenance: $it", color = Color(0xFF64B5F6), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                            val dWarns = dimensionalWarnings[block.id]
-                            if (!dWarns.isNullOrEmpty()) {
-                                Text("Unit Mismatch: ${dWarns.first().message}", color = UmbraColors.AccentDanger, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                             val fastOverride = fastNumericOverrides[block.id]
                             if (fastOverride != null) {

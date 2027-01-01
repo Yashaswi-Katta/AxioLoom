@@ -3,6 +3,7 @@ package com.axioloom.app.domain.cas
 import com.axioloom.app.domain.model.BindingSnapshot
 import com.axioloom.app.domain.model.CasMode
 import com.axioloom.app.domain.model.CasResult
+import com.axioloom.app.domain.model.MathExpr
 import com.axioloom.app.domain.model.MathIntent
 import com.axioloom.app.domain.model.SymbolKey
 import com.axioloom.app.domain.model.SymbolicTransform
@@ -34,17 +35,13 @@ class OfflineCasEngine : Closeable {
         @Synchronized
         fun configureSymjaForAndroid() {
             if (configured) return
-            runCatching {
-                Config.JAS_NO_THREADS = true
-                Config.JAVA_AWT_DESKTOP_AVAILABLE = false
-                Config.FILESYSTEM_ENABLED = false
-                Config.SERVER_MODE = true
-                Config.FUZZY_PARSER = false
-                F.initSymbols()
-                configured = true
-            }.onFailure { error ->
-                android.util.Log.w("OfflineCasEngine", "Failed during Symja Android static pre-configuration", error)
-            }
+            Config.JAS_NO_THREADS = true
+            Config.JAVA_AWT_DESKTOP_AVAILABLE = false
+            Config.FILESYSTEM_ENABLED = false
+            Config.SERVER_MODE = true
+            Config.FUZZY_PARSER = false
+            F.initSymbols()
+            configured = true
         }
     }
 
@@ -116,7 +113,13 @@ class OfflineCasEngine : Closeable {
             val command = if (approximate) "N($baseCommand,6)" else baseCommand
             val active = getEvaluator()
             EvalEngine.set(active.evalEngine)
-            val result = active.eval(command)
+            var result = active.eval(command)
+            if (intent is MathIntent.OdeSolve && result.toString().startsWith("DSolve(")) {
+                val fallbackExpr = trySolveSecondOrderHomogeneousOde(intent, active)
+                if (fallbackExpr != null) {
+                    result = active.eval(fallbackExpr)
+                }
+            }
             val writer = StringWriter()
             EvalEngine.set(active.evalEngine)
             val converted = TeXUtilities(active.evalEngine, false).toTeX(result, writer)
@@ -129,6 +132,72 @@ class OfflineCasEngine : Closeable {
             if (failure is CasEvaluationException) throw failure
             throw CasEvaluationException(failure.message ?: "Symja could not evaluate this expression", failure)
         }
+    }
+
+    private fun trySolveSecondOrderHomogeneousOde(intent: MathIntent.OdeSolve, active: ExprEvaluator): String? {
+        val dep = intent.dependentVar
+        val indep = intent.independentVar
+        val coeffs = doubleArrayOf(0.0, 0.0, 0.0) // [c (order 0), b (order 1), a (order 2)]
+        fun collect(expr: MathExpr, sign: Double): Boolean = when (expr) {
+            is MathExpr.Number -> expr.value.toDoubleOrNull()?.let { it == 0.0 } ?: false
+            is MathExpr.Unary -> collect(expr.value, if (expr.negative) -sign else sign)
+            is MathExpr.Binary -> when (expr.op) {
+                MathExpr.Op.ADD -> collect(expr.left, sign) && collect(expr.right, sign)
+                MathExpr.Op.SUBTRACT -> collect(expr.left, sign) && collect(expr.right, -sign)
+                MathExpr.Op.MULTIPLY -> {
+                    val leftNum = (expr.left as? MathExpr.Number)?.value?.toDoubleOrNull()
+                        ?: (expr.left as? MathExpr.Unary)?.takeIf { it.negative }?.let { (it.value as? MathExpr.Number)?.value?.toDoubleOrNull()?.unaryMinus() }
+                    val rightNum = (expr.right as? MathExpr.Number)?.value?.toDoubleOrNull()
+                        ?: (expr.right as? MathExpr.Unary)?.takeIf { it.negative }?.let { (it.value as? MathExpr.Number)?.value?.toDoubleOrNull()?.unaryMinus() }
+                    when {
+                        leftNum != null -> collect(expr.right, sign * leftNum)
+                        rightNum != null -> collect(expr.left, sign * rightNum)
+                        else -> false
+                    }
+                }
+                else -> false
+            }
+            is MathExpr.Symbol -> {
+                if (expr.name == dep) { coeffs[0] += sign; true } else false
+            }
+            is MathExpr.Derivative -> {
+                if (expr.variable == indep && expr.body is MathExpr.Symbol && (expr.body as MathExpr.Symbol).name == dep && expr.order in 1..2) {
+                    coeffs[expr.order] += sign; true
+                } else false
+            }
+            else -> false
+        }
+        if (!collect(intent.lhs, 1.0) || !collect(intent.rhs, -1.0)) return null
+        val a = coeffs[2]
+        val b = coeffs[1]
+        val c = coeffs[0]
+        if (kotlin.math.abs(a) < 1e-12) return null
+        val x = SymjaCompiler.encode(indep)
+        val y = SymjaCompiler.encode(dep)
+        val disc = b * b - 4.0 * a * c
+        val twoA = 2.0 * a
+        fun fmt(v: Double): String {
+            val rounded = kotlin.math.round(v)
+            return if (kotlin.math.abs(v - rounded) < 1e-9) rounded.toLong().toString() else v.toString()
+        }
+        val rhs = when {
+            disc > 1e-9 -> {
+                val r1 = (-b + kotlin.math.sqrt(disc)) / twoA
+                val r2 = (-b - kotlin.math.sqrt(disc)) / twoA
+                "C(1)*E^(${fmt(r1)}*$x) + C(2)*E^(${fmt(r2)}*$x)"
+            }
+            kotlin.math.abs(disc) <= 1e-9 -> {
+                val r = -b / twoA
+                "(C(1) + C(2)*$x)*E^(${fmt(r)}*$x)"
+            }
+            else -> {
+                val alpha = -b / twoA
+                val beta = kotlin.math.sqrt(-disc) / kotlin.math.abs(twoA)
+                val env = if (kotlin.math.abs(alpha) < 1e-9) "" else "E^(${fmt(alpha)}*$x)*"
+                "${env}(C(1)*Cos(${fmt(beta)}*$x) + C(2)*Sin(${fmt(beta)}*$x))"
+            }
+        }
+        return "$y[$x] -> $rhs"
     }
 
     suspend fun evalRaw(command: String): String = withContext(dispatcher) {

@@ -309,7 +309,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
             val arcLen = arcLengthOf(s)
 
             // Dot (.)
-            if (max(w, h) < 14f || arcLen < 16f) {
+            if (max(w, h) < 10f && arcLen < 12f) {
                 return ClassificationMatch(".", ".", 0.005f)
             }
 
@@ -318,8 +318,8 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 return ClassificationMatch("-", "-", 0.001f)
             }
 
-            // One (1)
-            if (h > w * 2.0f && dy > dx * 2.0f && dy >= h * 0.75f && arcLen < h * 1.45f && h >= 16f) {
+            // One (1) — allow slight handwriting slant
+            if (h > w * 1.6f && dy > dx * 1.4f && dy >= h * 0.70f && arcLen < h * 1.5f && h >= 14f) {
                 return ClassificationMatch("1", "1", 0.001f)
             }
 
@@ -496,7 +496,13 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 val pts = stroke.points.map { it.offset }
                 val dx = abs(pts.last().x - pts.first().x)
                 val dy = abs(pts.last().y - pts.first().y)
-                b.width >= 24f && b.width / max(b.height, 1f) >= 2.5f && dy < dx * 0.35f
+                val isHorizontalBar = b.width >= 24f && b.width / max(b.height, 1f) >= 2.5f && dy < dx * 0.35f
+                if (!isHorizontalBar) return@firstOrNull false
+                // A fraction bar never intersects another stroke (unlike the horizontal bar of '+')
+                val intersectsOther = timedStrokes.any { other ->
+                    other != stroke && anySegmentsIntersect(pts, other.points.map { it.offset })
+                }
+                !intersectsOther
             }
             if (potentialBar != null) {
                 val barBounds = potentialBar.bounds

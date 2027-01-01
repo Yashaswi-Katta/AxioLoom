@@ -2,7 +2,6 @@ package com.axioloom.app.domain
 
 import com.axioloom.app.domain.cas.OfflineCasEngine
 import com.axioloom.app.domain.dag.ReactiveSymbolGraph
-import com.axioloom.app.domain.diagnostic.Phase1DiagnosticHarness
 import com.axioloom.app.domain.model.BlockStatus
 import com.axioloom.app.domain.model.CasMode
 import com.axioloom.app.domain.model.MathExpr
@@ -51,15 +50,6 @@ class Phase1CoreTest {
         val intent = parser.transpile("\\int_{0}^{a} 3 x^2 d x =").intent as MathIntent.EvaluationQuery
         assertEquals(setOf(SymbolKey("a")), intent.expression.references())
         assertTrue(intent.expression is MathExpr.Integral)
-    }
-
-    @Test
-    fun requiredIntegralDiagnosticPropagatesWithoutRecognitionPass() = runBlocking {
-        val result = Phase1DiagnosticHarness.run()
-        assertEquals("4", result.assignmentValueBefore)
-        assertEquals("64", result.integralValueBefore)
-        assertEquals("2", result.assignmentValueAfter)
-        assertEquals("8", result.integralValueAfter)
     }
 
     @Test

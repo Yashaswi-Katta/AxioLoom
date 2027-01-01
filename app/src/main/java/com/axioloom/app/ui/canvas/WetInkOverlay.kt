@@ -29,8 +29,7 @@ import kotlin.math.hypot
 enum class CanvasToolMode {
     DRAW,
     PAN_SELECT,
-    ERASER,
-    SCHEMATIC
+    ERASER
 }
 
 /** Compose host for the low-latency Jetpack Ink wet layer, interactive tool modes, and gesture handling. */
