@@ -107,9 +107,15 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             )
         }
 
-        // Solve f'(c) == 0
-        val solveCmd = "Solve(D($fSymjaExpr, $variable) == 0, $variable)"
-        val (symRoots, numRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
+        // Solve f'(c) == 0 (handle constant-function tautology where f'(x) - 0 == 0 identically)
+        val residExpr = "D($fSymjaExpr, $variable)"
+        val isIdenticalZero = isIdenticallyZero(residExpr)
+        val (symRoots, numRoots) = if (isIdenticalZero) {
+            val mid = (a + b) / 2.0
+            listOf(mid.toString()) to listOf(mid)
+        } else {
+            solveAndFilterRoots("Solve($residExpr == 0, $variable)", variable, a, b)
+        }
 
         return RollesResult(
             continuous = true,
@@ -123,10 +129,10 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             rootsC = numRoots,
             symbolicRootsC = symRoots,
             isValid = numRoots.isNotEmpty(),
-            summary = if (numRoots.isNotEmpty()) {
-                "Rolle's theorem verified: found ${numRoots.size} critical point(s) in ($a, $b): ${symRoots.joinToString(", ")}"
-            } else {
-                "Rolle's theorem: no real roots found in interior ($a, $b)"
+            summary = when {
+                isIdenticalZero -> "Rolle's theorem satisfied everywhere on ($a, $b) (constant derivative); e.g. c = ${symRoots.first()}"
+                numRoots.isNotEmpty() -> "Rolle's theorem verified: found ${numRoots.size} critical point(s) in ($a, $b): ${symRoots.joinToString(", ")}"
+                else -> "Rolle's theorem: no real roots found in interior ($a, $b)"
             }
         )
     }
@@ -170,9 +176,15 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             )
         }
 
-        // Solve f'(c) == secantSlope
-        val solveCmd = "Solve(D($fSymjaExpr, $variable) == (${secantSlope.toSymja()}), $variable)"
-        val (symRoots, numRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
+        // Solve f'(c) == secantSlope (handle linear-function tautology)
+        val residExpr = "D($fSymjaExpr, $variable) - (${secantSlope.toSymja()})"
+        val isIdenticalZero = isIdenticallyZero(residExpr)
+        val (symRoots, numRoots) = if (isIdenticalZero) {
+            val mid = (a + b) / 2.0
+            listOf(mid.toString()) to listOf(mid)
+        } else {
+            solveAndFilterRoots("Solve($residExpr == 0, $variable)", variable, a, b)
+        }
 
         val tangentLines = numRoots.mapNotNull { c ->
             val fc = evaluateNumeric(fSymjaExpr, variable, c)
@@ -200,10 +212,10 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             symbolicRootsC = symRoots,
             tangentLines = tangentLines,
             isValid = numRoots.isNotEmpty(),
-            summary = if (numRoots.isNotEmpty()) {
-                "Lagrange's MVT verified: found ${numRoots.size} tangent point(s) in ($a, $b): c = ${symRoots.joinToString(", ")}"
-            } else {
-                "Lagrange's MVT: no real roots found in interior ($a, $b)"
+            summary = when {
+                isIdenticalZero -> "Lagrange's MVT satisfied everywhere on ($a, $b) (linear function); e.g. c = ${symRoots.first()}"
+                numRoots.isNotEmpty() -> "Lagrange's MVT verified: found ${numRoots.size} tangent point(s) in ($a, $b): c = ${symRoots.joinToString(", ")}"
+                else -> "Lagrange's MVT: no real roots found in interior ($a, $b)"
             }
         )
     }
@@ -254,16 +266,32 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         }
 
         // Solve f'(c) / g'(c) == ratio => f'(c) - ratio * g'(c) == 0, excluding points where g'(c) == 0
-        val solveCmd = "Solve(D($fSymjaExpr, $variable) - (${ratio.toSymja()}) * D($gSymjaExpr, $variable) == 0, $variable)"
-        val (rawSymRoots, rawNumRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
+        val residExpr = "D($fSymjaExpr, $variable) - (${ratio.toSymja()}) * D($gSymjaExpr, $variable)"
         val gPrimeExpr = "D($gSymjaExpr, $variable)"
+        val isIdenticalZero = isIdenticallyZero(residExpr)
         val symRoots = mutableListOf<String>()
         val numRoots = mutableListOf<Double>()
-        for (i in rawNumRoots.indices) {
-            val gPrimeAtC = evaluateNumeric(gPrimeExpr, variable, rawNumRoots[i])
-            if (gPrimeAtC.isFinite() && abs(gPrimeAtC) > 1e-9) {
-                symRoots += rawSymRoots[i]
-                numRoots += rawNumRoots[i]
+        if (isIdenticalZero) {
+            val mid = (a + b) / 2.0
+            val gPrimeMid = evaluateNumeric(gPrimeExpr, variable, mid)
+            val probe = if (gPrimeMid.isFinite() && abs(gPrimeMid) > 1e-9) mid else {
+                val quarter = a + (b - a) * 0.25
+                val gPrimeQ = evaluateNumeric(gPrimeExpr, variable, quarter)
+                if (gPrimeQ.isFinite() && abs(gPrimeQ) > 1e-9) quarter else Double.NaN
+            }
+            if (probe.isFinite()) {
+                symRoots += probe.toString()
+                numRoots += probe
+            }
+        } else {
+            val solveCmd = "Solve($residExpr == 0, $variable)"
+            val (rawSymRoots, rawNumRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
+            for (i in rawNumRoots.indices) {
+                val gPrimeAtC = evaluateNumeric(gPrimeExpr, variable, rawNumRoots[i])
+                if (gPrimeAtC.isFinite() && abs(gPrimeAtC) > 1e-9) {
+                    symRoots += rawSymRoots[i]
+                    numRoots += rawNumRoots[i]
+                }
             }
         }
 
@@ -281,10 +309,10 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             rootsC = numRoots,
             symbolicRootsC = symRoots,
             isValid = numRoots.isNotEmpty(),
-            summary = if (numRoots.isNotEmpty()) {
-                "Cauchy's MVT verified: found ${numRoots.size} point(s) in ($a, $b): c = ${symRoots.joinToString(", ")}"
-            } else {
-                "Cauchy's MVT: no real roots found in interior ($a, $b)"
+            summary = when {
+                isIdenticalZero && numRoots.isNotEmpty() -> "Cauchy's MVT satisfied identically on ($a, $b); e.g. c = ${symRoots.first()}"
+                numRoots.isNotEmpty() -> "Cauchy's MVT verified: found ${numRoots.size} point(s) in ($a, $b): c = ${symRoots.joinToString(", ")}"
+                else -> "Cauchy's MVT: no real roots found in interior ($a, $b)"
             }
         )
     }
@@ -301,6 +329,45 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         }
     }
 
+    private suspend fun isIdenticallyZero(expr: String): Boolean = try {
+        val raw = cas.evalRaw("Simplify($expr)").trim()
+        raw == "0" || raw == "0.0" || raw == "-0.0"
+    } catch (c: kotlinx.coroutines.CancellationException) {
+        throw c
+    } catch (_: Exception) {
+        false
+    }
+
+    private suspend fun sampleRealDomainValid(expr: String, variable: String, a: Double, b: Double, includeEndpoints: Boolean): Boolean {
+        return try {
+            val steps = 16
+            val dx = (b - a) / steps
+            if (!dx.isFinite() || dx <= 0.0) return true
+            val start = if (includeEndpoints) a else a + dx
+            val end = if (includeEndpoints) b else b - dx
+            if (start > end) return true
+            val tableRaw = cas.evalRaw("N(Table($expr, {$variable, ${start.toSymja()}, ${end.toSymja()}, ${dx.toSymja()}}))").trim()
+            if (!tableRaw.startsWith("{") || !tableRaw.endsWith("}")) return true
+            val items = MatrixAnalyzer(cas).splitTopLevelCommas(tableRaw.substring(1, tableRaw.length - 1))
+            if (items.isEmpty()) return true
+            items.all { item ->
+                val t = item.trim()
+                if (t.contains("Indeterminate") || t.contains("Infinity")) return@all false
+                if (COMPLEX_I_REGEX.containsMatchIn(t)) {
+                    val re = parseSymjaDouble(cas.evalRaw("N(Re($t))"))
+                    val im = parseSymjaDouble(cas.evalRaw("N(Im($t))"))
+                    re != null && im != null && abs(im) < 1e-8 * maxOf(1.0, abs(re))
+                } else {
+                    parseSymjaDouble(t) != null
+                }
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private suspend fun checkContinuityAndDifferentiability(
         expr: String,
         variable: String,
@@ -314,12 +381,28 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             val hasSingularity = denomRoots.any { it in a..b }
             if (hasSingularity) return false to false
 
+            // Sample real-valued domain across [a, b] (catches Sqrt(x) on [-1,1], Log(x) on [0,1], etc.)
+            if (!sampleRealDomainValid(expr, variable, a, b, includeEndpoints = true)) return false to false
+
             // Check derivative denominator singularities for differentiability on (a, b)
-            val derivDenomSolve = cas.evalRaw("N(Solve(Denominator(Together(D($expr, $variable))) == 0, $variable))")
+            // Evaluate D(expr, variable) first because Symja's Table holds its body before substituting variable.
+            val derivExpr = cas.evalRaw("D($expr, $variable)")
+            val derivDenomSolve = cas.evalRaw("N(Solve(Denominator(Together($derivExpr)) == 0, $variable))")
             val derivRoots = extractRootsFromSymja(derivDenomSolve, variable)
             val eps = minOf(1e-6, (b - a) * 1e-4)
             val hasDiffSingularity = derivRoots.any { it > (a + eps) && it < (b - eps) }
             if (hasDiffSingularity) return true to false
+
+            // Check Abs(...) non-differentiable corner inside (a, b)
+            val absArgRegex = Regex("""Abs\(([^()]+)\)""")
+            for (m in absArgRegex.findAll(expr)) {
+                val cornerRaw = cas.evalRaw("N(Solve((${m.groupValues[1]}) == 0, $variable))")
+                val corners = extractRootsFromSymja(cornerRaw, variable)
+                if (corners.any { it > (a + eps) && it < (b - eps) }) return true to false
+            }
+
+            // Sample derivative on interior points (catches non-real/undefined derivative values)
+            if (!sampleRealDomainValid(derivExpr, variable, a, b, includeEndpoints = false)) return true to false
 
             true to true
         } catch (c: kotlinx.coroutines.CancellationException) {
@@ -345,12 +428,17 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         for (symRoot in symList) {
             try {
                 val numRaw = cas.evalRaw("N($symRoot)")
-                if (!COMPLEX_I_REGEX.containsMatchIn(numRaw) && !numRaw.contains("Indeterminate") && !numRaw.contains("Infinity")) {
-                    val n = parseSymjaDouble(numRaw)
-                    if (n != null && !n.isNaN() && n.isFinite() && n > (a + eps) && n < (b - eps)) {
-                        validSym += symRoot
-                        validNum += n
-                    }
+                if (numRaw.contains("Indeterminate") || numRaw.contains("Infinity")) continue
+                val n = if (COMPLEX_I_REGEX.containsMatchIn(numRaw)) {
+                    val re = parseSymjaDouble(cas.evalRaw("N(Re($numRaw))"))
+                    val im = parseSymjaDouble(cas.evalRaw("N(Im($numRaw))"))
+                    if (re != null && im != null && abs(im) < 1e-8 * maxOf(1.0, abs(re))) re else null
+                } else {
+                    parseSymjaDouble(numRaw)
+                }
+                if (n != null && n.isFinite() && n > (a + eps) && n < (b - eps)) {
+                    validSym += symRoot
+                    validNum += n
                 }
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c

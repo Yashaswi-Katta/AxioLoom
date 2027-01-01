@@ -1166,11 +1166,12 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun createNewPage(title: String = "Untitled") {
-        workspaceEpoch.incrementAndGet()
+        val epoch = workspaceEpoch.incrementAndGet()
         cancelAutoSave()
         cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
+                if (workspaceEpoch.get() != epoch) return@withLock
                 val currentId = mutableCurrentPage.value?.id
                 if (currentId != null) {
                     notebookRepo.savePage(currentId, mutableInkWorkspace.value)
@@ -1195,11 +1196,12 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun switchPage(id: UUID) {
-        workspaceEpoch.incrementAndGet()
+        val epoch = workspaceEpoch.incrementAndGet()
         cancelAutoSave()
         cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
+                if (workspaceEpoch.get() != epoch) return@withLock
                 val currentId = mutableCurrentPage.value?.id
                 if (currentId != null) {
                     notebookRepo.savePage(currentId, mutableInkWorkspace.value)
@@ -1242,11 +1244,12 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun deleteCurrentPage() {
-        workspaceEpoch.incrementAndGet()
+        val epoch = workspaceEpoch.incrementAndGet()
         cancelAutoSave()
         cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
+                if (workspaceEpoch.get() != epoch) return@withLock
                 val currentId = mutableCurrentPage.value?.id ?: return@withLock
                 val success = notebookRepo.deletePage(currentId)
                 if (!success) return@withLock

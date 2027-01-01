@@ -246,6 +246,7 @@ object FastNumericPropagator {
                     MathExpr.RelOp.GE -> l >= r
                     MathExpr.RelOp.EQ -> abs(l - r) < 1e-9
                     MathExpr.RelOp.NE -> abs(l - r) >= 1e-9
+                    MathExpr.RelOp.AND -> (l != 0.0) && (r != 0.0)
                 }
                 if (holds) 1.0 else 0.0
             }

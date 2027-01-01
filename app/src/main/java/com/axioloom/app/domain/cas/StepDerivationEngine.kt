@@ -209,8 +209,12 @@ object StepDerivationEngine {
                 if (expr.function == MathExpr.Function.EIGENVALUES && expr.arguments.isNotEmpty()) {
                     try {
                         val matCompiled = SymjaCompiler.expression(expr.arguments[0], bindings)
-                        val charPolyCmd = "Det(${matCompiled.command} - lambda * IdentityMatrix(Length(${matCompiled.command})))"
-                        val charPolyLatex = cas.evalCommandToLatex(charPolyCmd, matCompiled.latexAliases)
+                        var lambdaSym = "inklambda"
+                        while (Regex("""\b${Regex.escape(lambdaSym)}\b""").containsMatchIn(matCompiled.command) || lambdaSym in matCompiled.latexAliases) {
+                            lambdaSym += "x"
+                        }
+                        val charPolyCmd = "Det(${matCompiled.command} - $lambdaSym * IdentityMatrix(Length(${matCompiled.command})))"
+                        val charPolyLatex = cas.evalCommandToLatex(charPolyCmd, matCompiled.latexAliases + (lambdaSym to "\\lambda"))
                         steps.add(DerivationStep("Characteristic Polynomial \\det(A - \\lambda I) = 0", "$charPolyLatex = 0"))
                     } catch (e: CancellationException) {
                         throw e

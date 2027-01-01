@@ -28,6 +28,7 @@ data class BlockRevision(val blockId: UUID, val revision: Long) {
  * Instances published by the grouper/workspace own unmodifiable collections.
  * A null anchor means no geometrically plausible terminal handwritten '=' was found.
  */
+@ConsistentCopyVisibility
 data class EquationBlock internal constructor(
     val id: UUID,
     val strokes: List<TimedStroke>,

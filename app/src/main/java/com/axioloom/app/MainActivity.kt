@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -15,11 +17,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,12 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner as PlatformLifecycleOwner
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner as ComposeLifecycleOwner
 import com.axioloom.app.ui.AxioLoomViewModel
@@ -66,6 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         runCatching {
+            @Suppress("DEPRECATION")
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
@@ -99,17 +105,25 @@ class MainActivity : ComponentActivity() {
             }
 
             CompositionLocalProvider(
-                ComposeLifecycleOwner provides this,
-                PlatformLifecycleOwner provides this
+                ComposeLifecycleOwner provides this
             ) {
                 AxioLoomTheme(darkTheme = isDarkTheme) {
                     val colors = UmbraTheme.colors
                     SideEffect {
-                        window.statusBarColor = colors.bgSurface.toArgb()
-                        window.navigationBarColor = colors.bgCanvas.toArgb()
-                        val controller = WindowCompat.getInsetsController(window, window.decorView)
-                        controller.isAppearanceLightStatusBars = !isDarkTheme
-                        controller.isAppearanceLightNavigationBars = !isDarkTheme
+                        val topArgb = colors.bgSurface.toArgb()
+                        val botArgb = colors.bgCanvas.toArgb()
+                        enableEdgeToEdge(
+                            statusBarStyle = if (isDarkTheme) {
+                                SystemBarStyle.dark(topArgb)
+                            } else {
+                                SystemBarStyle.light(topArgb, topArgb)
+                            },
+                            navigationBarStyle = if (isDarkTheme) {
+                                SystemBarStyle.dark(botArgb)
+                            } else {
+                                SystemBarStyle.light(botArgb, botArgb)
+                            }
+                        )
                     }
 
                     val context = LocalContext.current
@@ -190,6 +204,7 @@ private fun DiagnosticsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.bgSurface)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -215,6 +230,7 @@ private fun DiagnosticsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(horizontal = 20.dp, vertical = 20.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)

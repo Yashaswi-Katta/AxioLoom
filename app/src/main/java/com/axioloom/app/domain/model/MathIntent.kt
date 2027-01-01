@@ -53,7 +53,7 @@ sealed interface MathExpr {
     data class TaylorSeries(val body: MathExpr, val variable: String = "x", val center: MathExpr = Number("0"), val order: Int = 5) : MathExpr {
         init { require(isIdentifier(variable)); require(order in 1..20) }
     }
-    enum class RelOp(val syntax: String) { LT("<"), LE("<="), GT(">"), GE(">="), EQ("=="), NE("!=") }
+    enum class RelOp(val syntax: String) { LT("<"), LE("<="), GT(">"), GE(">="), EQ("=="), NE("!="), AND("&&") }
     data class Relational(val op: RelOp, val left: MathExpr, val right: MathExpr) : MathExpr
     data class PiecewiseBranch(val value: MathExpr, val condition: MathExpr)
     data class Piecewise(val branches: List<PiecewiseBranch>, val defaultExpr: MathExpr = Number("0")) : MathExpr {
@@ -207,6 +207,7 @@ data class BindingSnapshot(
 )
 
 /** Aliases keep subscripts and user function names separate from Symja's built-in namespace. */
+@ConsistentCopyVisibility
 data class CompiledExpression internal constructor(val command: String, val latexAliases: Map<String, String>)
 
 /** Bounded, structural expansion avoids persistent Set/SetDelayed state and stale assignments. */
@@ -419,9 +420,33 @@ object SymjaCompiler {
                                     val bodyRendered = renderOde(expr.arguments[0], depVar, indepVar, depCall, locals + ((expr.arguments[1] as MathExpr.Symbol).name to v), depth + 1)
                                     "Product($bodyRendered,{$v,${renderedArgs[2]},${renderedArgs[3]}})"
                                 } else "Product(${renderedArgs.joinToString(",")})"
-                                "mean" -> "N(Mean(${renderedArgs.joinToString(",")}))"
-                                "stdev" -> "N(StandardDeviation(${renderedArgs.joinToString(",")}))"
-                                "linreg" -> "N(LinearModelFit(${renderedArgs.joinToString(",")}, x, x))"
+                                "mean" -> if (expr.arguments.size == 1 && (expr.arguments[0] is MathExpr.DiscreteSequence || expr.arguments[0] is MathExpr.Matrix)) {
+                                    "N(Mean(${renderedArgs[0]}))"
+                                } else {
+                                    "N(Mean({${renderedArgs.joinToString(",")}}))"
+                                }
+                                "stdev" -> if (expr.arguments.size == 1 && (expr.arguments[0] is MathExpr.DiscreteSequence || expr.arguments[0] is MathExpr.Matrix)) {
+                                    "N(StandardDeviation(${renderedArgs[0]}))"
+                                } else {
+                                    "N(StandardDeviation({${renderedArgs.joinToString(",")}}))"
+                                }
+                                "linreg" -> when (expr.arguments.size) {
+                                    1 -> "Fit(${renderedArgs[0]},{1,x},x)"
+                                    2 -> "Fit(Transpose({${renderedArgs[0]},${renderedArgs[1]}}),{1,x},x)"
+                                    else -> "Fit({${renderedArgs.joinToString(",")}},{1,x},x)"
+                                }
+                                "polyreg" -> {
+                                    val hasDeg = expr.arguments.size >= 2 && expr.arguments.last() is MathExpr.Number
+                                    val deg = if (hasDeg) (expr.arguments.last() as MathExpr.Number).value.toIntOrNull() ?: 2 else 2
+                                    require(deg in 0..20) { "Polynomial degree must be between 0 and 20" }
+                                    val basis = (0..deg).joinToString(",", "{", "}") { if (it == 0) "1" else if (it == 1) "x" else "x^$it" }
+                                    val dataArgs = if (hasDeg) renderedArgs.dropLast(1) else renderedArgs
+                                    when (dataArgs.size) {
+                                        1 -> "Fit(${dataArgs[0]},$basis,x)"
+                                        2 -> "Fit(Transpose({${dataArgs[0]},${dataArgs[1]}}),$basis,x)"
+                                        else -> "Fit({${dataArgs.joinToString(",")}},$basis,x)"
+                                    }
+                                }
                                 else -> {
                                     val sym = function(expr.function)
                                     "$sym(${renderedArgs.joinToString(",")})"

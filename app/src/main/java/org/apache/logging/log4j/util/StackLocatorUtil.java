@@ -11,7 +11,7 @@ public final class StackLocatorUtil {
         try {
             StackTraceElement[] stack = Thread.currentThread().getStackTrace();
             int target = depth + 3;
-            if (target < stack.length) {
+            if (target >= 0 && target < stack.length) {
                 return Class.forName(stack[target].getClassName());
             }
         } catch (Throwable ignored) {}
@@ -83,7 +83,7 @@ public final class StackLocatorUtil {
         try {
             StackTraceElement[] stack = Thread.currentThread().getStackTrace();
             int target = depth + 3;
-            if (target < stack.length) return stack[target];
+            if (target >= 0 && target < stack.length) return stack[target];
         } catch (Throwable ignored) {}
         return new StackTraceElement("AndroidLogger", "log", "AndroidLogger.java", 1);
     }

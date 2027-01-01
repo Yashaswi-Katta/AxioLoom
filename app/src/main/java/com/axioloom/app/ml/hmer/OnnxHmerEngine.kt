@@ -523,9 +523,10 @@ class OnnxHmerEngine(
                                 val logits = readFloatTensor(decoded.get(config.decoderLogitsOutput).orElseThrow {
                                     IllegalStateException("Missing decoder output '${config.decoderLogitsOutput}'")
                                 })
-                                if (hasExternalCoverage && config.decoderCoverageOutput != null) {
-                                    val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
-                                        IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
+                                if (hasExternalCoverage) {
+                                    val coverageOutputName = checkNotNull(config.decoderCoverageOutput)
+                                    val updatedCoverage = readFloatTensor(decoded.get(coverageOutputName).orElseThrow {
+                                        IllegalStateException("Missing decoder output '$coverageOutputName'")
                                     })
                                     require(updatedCoverage.second.contentEquals(coverageShape)) {
                                         "Decoder coverage shape ${updatedCoverage.second.contentToString()} does not match ${coverageShape.contentToString()}"
@@ -570,9 +571,10 @@ class OnnxHmerEngine(
                                         IllegalStateException("Missing decoder output '${config.decoderLogitsOutput}'")
                                     })
                                     stepLogits = extractFinalStepLogits(logits.first, logits.second, model.vocabulary.size)
-                                    if (hasExternalCoverage && config.decoderCoverageOutput != null) {
-                                        val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
-                                            IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
+                                    if (hasExternalCoverage) {
+                                        val coverageOutputName = checkNotNull(config.decoderCoverageOutput)
+                                        val updatedCoverage = readFloatTensor(decoded.get(coverageOutputName).orElseThrow {
+                                            IllegalStateException("Missing decoder output '$coverageOutputName'")
                                         })
                                         require(updatedCoverage.second.contentEquals(coverageShape)) {
                                             "Decoder coverage shape ${updatedCoverage.second.contentToString()} does not match ${coverageShape.contentToString()}"

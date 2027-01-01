@@ -86,10 +86,14 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         val trLatex = cas.evalCommandToLatex("Tr($symjaMatrix)", aliases)
 
         // 1. Characteristic Polynomial p(\lambda) = Det(A - \lambda * I)
-        val polyRaw = cas.evalRaw("Expand(CharacteristicPolynomial($symjaMatrix, lambda))")
-        val coeffRaw = cas.evalRaw("CoefficientList($polyRaw, lambda)")
+        var lambdaSym = "inklambda"
+        while (Regex("""\b${Regex.escape(lambdaSym)}\b""").containsMatchIn(symjaMatrix) || lambdaSym in aliases) {
+            lambdaSym += "x"
+        }
+        val polyRaw = cas.evalRaw("Expand(CharacteristicPolynomial($symjaMatrix, $lambdaSym))")
+        val coeffRaw = cas.evalRaw("CoefficientList($polyRaw, $lambdaSym)")
         val coeffs = parseSymjaList(coeffRaw)
-        val polyLatex = formatCharacteristicPolynomialFromCoeffs(coeffs)
+        val polyLatex = formatCharacteristicPolynomialFromCoeffs(coeffs, aliases)
 
         // 2. Eigenvalues
         val eigRaw = cas.evalRaw("Eigenvalues($symjaMatrix)")
@@ -123,11 +127,11 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         }
 
         // 5. Cayley-Hamilton Verification: p(A) == 0
-        val (chEquation, chVerified, chInverse) = verifyCayleyHamilton(symjaMatrix, polyRaw, dimension, detLatex)
+        val (chEquation, chVerified, chInverse) = verifyCayleyHamilton(symjaMatrix, coeffs, dimension, detLatex, aliases)
 
         val steps = mutableListOf<String>()
         steps += "1. Characteristic equation: p(\\lambda) = \\det(A - \\lambda I) = $polyLatex = 0"
-        steps += "2. Eigenvalues: \\lambda \\in \\{${eigenvaluesList.joinToString(", ") { SymjaCompiler.decode(it) }}\\}"
+        steps += "2. Eigenvalues: \\lambda \\in \\{${eigenvaluesList.joinToString(", ") { formatCoeffDisplay(it, aliases) }}\\}"
         steps += if (chVerified) "3. Cayley-Hamilton Theorem: $chEquation = \\mathbf{0}" else "3. Cayley-Hamilton Theorem: $chEquation (unverified numerically)"
         if (chVerified && chInverse.isNotEmpty()) {
             steps += "4. Matrix inverse via Cayley-Hamilton: $chInverse"
@@ -178,7 +182,15 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
-    private fun formatCharacteristicPolynomialFromCoeffs(coeffs: List<String>): String {
+    private fun formatCoeffDisplay(raw: String, aliases: Map<String, String>): String {
+        var out = raw
+        aliases.entries.sortedByDescending { it.key.length }.forEach { (k, v) ->
+            out = out.replace(k, v)
+        }
+        return SymjaCompiler.decode(out)
+    }
+
+    private fun formatCharacteristicPolynomialFromCoeffs(coeffs: List<String>, aliases: Map<String, String>): String {
         if (coeffs.isEmpty()) return "\\lambda"
         val parts = mutableListOf<String>()
         for (k in coeffs.indices.reversed()) {
@@ -194,7 +206,9 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             val compound = hasTopLevelAddSub(cClean)
             val isNegative = !compound && ((cVal != null && cVal < 0) || cClean.startsWith("-"))
             val absC = if (isNegative && cClean.startsWith("-")) cClean.substring(1).trim() else cClean
-            val wrapped = if (compound) "($cClean)" else cClean
+            val dispC = formatCoeffDisplay(cClean, aliases)
+            val dispAbsC = formatCoeffDisplay(absC, aliases)
+            val wrapped = if (compound) "($dispC)" else dispC
             if (parts.isEmpty()) {
                 if (varTerm.isEmpty()) parts += wrapped
                 else if (cClean == "1") parts += varTerm
@@ -205,7 +219,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                     val coeffStr = if (varTerm.isEmpty()) wrapped else if (cClean == "1") "" else wrapped
                     parts += "+ $coeffStr$varTerm".trim()
                 } else {
-                    val coeffStr = if (varTerm.isEmpty()) absC else if (absC == "1") "" else absC
+                    val coeffStr = if (varTerm.isEmpty()) dispAbsC else if (absC == "1") "" else dispAbsC
                     parts += "- $coeffStr$varTerm".trim()
                 }
             }
@@ -215,13 +229,12 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
 
     private suspend fun verifyCayleyHamilton(
         symjaMatrix: String,
-        polyRaw: String,
+        coeffs: List<String>,
         dimension: Int,
-        detLatex: String
+        detLatex: String,
+        aliases: Map<String, String> = emptyMap()
     ): Triple<String, Boolean, String> {
         return try {
-            val coeffRaw = cas.evalRaw("CoefficientList(Expand(CharacteristicPolynomial($symjaMatrix, lambda)), lambda)")
-            val coeffs = parseSymjaList(coeffRaw)
             if (coeffs.isEmpty()) return Triple("p(A) = 0", false, "")
 
             val terms = mutableListOf<String>()
@@ -246,7 +259,9 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                 val compound = hasTopLevelAddSub(c)
                 val isNegative = !compound && ((cVal != null && cVal < 0) || c.startsWith("-"))
                 val absC = if (isNegative && c.startsWith("-")) c.substring(1).trim() else c
-                val wrapped = if (compound) "($c)" else c
+                val dispC = formatCoeffDisplay(c, aliases)
+                val dispAbsC = formatCoeffDisplay(absC, aliases)
+                val wrapped = if (compound) "($dispC)" else dispC
                 val matSymbol = when (k) {
                     0 -> "I"
                     1 -> "A"
@@ -261,7 +276,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                         val coeffStr = if (c == "1" || c == "1.0") "" else "$wrapped "
                         eqParts += "+ $coeffStr$matSymbol"
                     } else {
-                        val coeffStr = if (absC == "1" || absC == "1.0") "" else "$absC "
+                        val coeffStr = if (absC == "1" || absC == "1.0") "" else "$dispAbsC "
                         eqParts += "- $coeffStr$matSymbol"
                     }
                 }
@@ -269,6 +284,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             val chEq = if (eqParts.isNotEmpty()) eqParts.joinToString(" ") else "p(A)"
 
             val c0Str = coeffs.firstOrNull()?.trim() ?: "0"
+            val dispC0 = formatCoeffDisplay(c0Str, aliases)
             val c0Val = parseSymjaDouble(cas.evalRaw("N($c0Str)"))
             val detIsZero = detLatex == "0" || detLatex == "0.0"
             val chInv = if (c0Val != null && kotlin.math.abs(c0Val) > 1e-12 && !detIsZero) {
@@ -280,7 +296,9 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                     val compound = hasTopLevelAddSub(c)
                     val isNegative = !compound && ((cVal != null && cVal < 0) || c.startsWith("-"))
                     val absC = if (isNegative && c.startsWith("-")) c.substring(1).trim() else c
-                    val wrapped = if (compound) "($c)" else c
+                    val dispC = formatCoeffDisplay(c, aliases)
+                    val dispAbsC = formatCoeffDisplay(absC, aliases)
+                    val wrapped = if (compound) "($dispC)" else dispC
                     val matSymbol = when (k - 1) {
                         0 -> "I"
                         1 -> "A"
@@ -295,7 +313,7 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                             val coeffStr = if (c == "1" || c == "1.0") "" else "$wrapped "
                             invParts += "+ $coeffStr$matSymbol"
                         } else {
-                            val coeffStr = if (absC == "1" || absC == "1.0") "" else "$absC "
+                            val coeffStr = if (absC == "1" || absC == "1.0") "" else "$dispAbsC "
                             invParts += "- $coeffStr$matSymbol"
                         }
                     }
@@ -306,9 +324,9 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                     c0Str == "-1" || c0Str == "-1.0" -> "A^{-1} = $inner"
                     c0Val < 0 -> {
                         val absC0 = if (c0Str.startsWith("-")) c0Str.substring(1) else c0Str
-                        "A^{-1} = \\frac{1}{$absC0}($inner)"
+                        "A^{-1} = \\frac{1}{${formatCoeffDisplay(absC0, aliases)}}($inner)"
                     }
-                    else -> "A^{-1} = -\\frac{1}{$c0Str}($inner)"
+                    else -> "A^{-1} = -\\frac{1}{$dispC0}($inner)"
                 }
             } else ""
 

@@ -55,15 +55,16 @@ class LatexToSymjaTranspiler {
             .replace(IIINT_REGEX, "\\int ")
             .replace(OINT_REGEX, "\\int ")
             .replace(FOURIER_REGEX, "\\fourier ")
-            .replace(DEG_REGEX) { "((${it.groupValues[1]}) * \\pi / 180)" }
-            .replace(RAD_REGEX) { "(${it.groupValues[1]})" }
-            .replace(MATHRM_D_REGEX, "d ")
-            .replace(FONT_WRAPPERS_REGEX) { m ->
-                val inner = m.groupValues[1]
-                val nextIdx = m.range.last + 1
-                val nextChar = if (nextIdx < clean.length) clean[nextIdx] else null
-                if (nextChar != null && (nextChar.isLetter() || nextChar == '\\')) "$inner " else inner
-            }
+        clean = replaceBalancedCall(clean, DEG_HEAD_REGEX) { "(($it) * \\pi / 180)" }
+        clean = replaceBalancedCall(clean, RAD_HEAD_REGEX) { "($it)" }
+        clean = clean.replace(MATHRM_D_REGEX, "d ")
+        clean = clean.replace(FONT_WRAPPERS_REGEX) { m ->
+            val inner = m.groupValues[1]
+            val nextIdx = m.range.last + 1
+            val nextChar = if (nextIdx < clean.length) clean[nextIdx] else null
+            if (nextChar != null && (nextChar.isLetter() || nextChar == '\\')) "$inner " else inner
+        }
+        clean = clean
             .replace(ILAPLACE_REGEX) { "\\ilaplace " }
             .replace(IZTRANS_REGEX) { "\\iztrans " }
             .replace(LAPLACE_REGEX) { "\\laplace " }
@@ -126,16 +127,17 @@ class LatexToSymjaTranspiler {
                 val signature = functionSignature(halves[0])
                 val rhsScope = if (signature != null) signature.second.toSet() else emptySet()
                 val rhs = parse(halves[1], boundSymbols, rhsScope)
-                val rhsDeriv = findOdeDerivative(rhs)
+                val rhsDerivs = findOdeDerivatives(rhs)
                 if (signature != null && solveTarget == null &&
-                    !(rhsDeriv != null && rhsDeriv.body is MathExpr.Symbol && rhsDeriv.body.name == signature.first)
+                    rhsDerivs.none { it.body is MathExpr.Symbol && it.body.name == signature.first }
                 ) {
                     MathIntent.FunctionDef(signature.first, signature.second, rhs, approximate)
                 } else {
                     val lhs = parse(halves[0], boundSymbols)
-                    val lhsDeriv = findOdeDerivative(lhs)
-                    val odeDeriv = lhsDeriv ?: rhsDeriv?.takeIf {
-                        it.body is MathExpr.Symbol && lhs.references().any { ref -> ref.name == it.body.name }
+                    val lhsDeriv = findOdeDerivatives(lhs).firstOrNull { it.body is MathExpr.Symbol }
+                    val lhsRefs = lhs.references()
+                    val odeDeriv = lhsDeriv ?: rhsDerivs.firstOrNull {
+                        it.body is MathExpr.Symbol && lhsRefs.any { ref -> ref.name == it.body.name }
                     }
                     if (odeDeriv != null && odeDeriv.body is MathExpr.Symbol) {
                         val depVar = (odeDeriv.body as MathExpr.Symbol).name
@@ -172,13 +174,26 @@ class LatexToSymjaTranspiler {
         return tokens.first().text to names
     }
 
-    private fun findOdeDerivative(expr: MathExpr): MathExpr.Derivative? = when (expr) {
-        is MathExpr.Derivative -> expr
-        is MathExpr.Unary -> findOdeDerivative(expr.value)
-        is MathExpr.Binary -> findOdeDerivative(expr.left) ?: findOdeDerivative(expr.right)
-        is MathExpr.Call -> expr.arguments.firstNotNullOfOrNull(::findOdeDerivative)
-        is MathExpr.Builtin -> expr.arguments.firstNotNullOfOrNull(::findOdeDerivative)
-        else -> null
+    private fun findOdeDerivatives(expr: MathExpr): List<MathExpr.Derivative> {
+        val out = mutableListOf<MathExpr.Derivative>()
+        fun collect(node: MathExpr) {
+            when (node) {
+                is MathExpr.Derivative -> {
+                    out += node
+                    collect(node.body)
+                }
+                is MathExpr.Unary -> collect(node.value)
+                is MathExpr.Binary -> {
+                    collect(node.left)
+                    collect(node.right)
+                }
+                is MathExpr.Call -> node.arguments.forEach(::collect)
+                is MathExpr.Builtin -> node.arguments.forEach(::collect)
+                else -> Unit
+            }
+        }
+        collect(expr)
+        return out
     }
 
     private enum class Kind { NUMBER, NAME, COMMAND, PLUS, MINUS, STAR, CROSS, NABLA, SLASH, POWER, UNDER, LP, RP, LB, RB, LS, RS, COMMA, EQUAL, APPROX, QUESTION, ARROW, AMP, ROW, BEGIN, END, BAR, BANG, PRIME, ANGLE, LT, LE, GT, GE, EQEQ, NEQ, OTHERWISE, PARALLEL, CONV }
@@ -215,6 +230,7 @@ class LatexToSymjaTranspiler {
                         else if ((word in functions && (!ambiguousShort || followedByCall)) ||
                             (word.equals("Zc", ignoreCase = true) && followedByCall) ||
                             (word.equals("Zl", ignoreCase = true) && followedByCall) ||
+                            (word in setOf("mean", "stdev", "linreg", "polyreg", "grad", "curl", "divergence") && followedByCall) ||
                             word in setOf("taylor", "series", "conv", "cconv", "dft", "idft", "laplace", "ilaplace", "ztrans", "iztrans", "vec", "mathbf", "boldsymbol", "mathrm", "text")
                         ) { at = end; tokens += Token(Kind.COMMAND, word, start) }
                         else if (end < text.length && text[end] == '_' && word.length == 1) {
@@ -361,17 +377,32 @@ class LatexToSymjaTranspiler {
                     }
                     if (precedence < minimum) break
                     if (next in setOf(Kind.LT, Kind.LE, Kind.GT, Kind.GE, Kind.EQEQ, Kind.NEQ)) {
-                        val relOp = when (take().kind) {
-                            Kind.LT -> MathExpr.RelOp.LT
-                            Kind.LE -> MathExpr.RelOp.LE
-                            Kind.GT -> MathExpr.RelOp.GT
-                            Kind.GE -> MathExpr.RelOp.GE
-                            Kind.EQEQ -> MathExpr.RelOp.EQ
-                            Kind.NEQ -> MathExpr.RelOp.NE
-                            else -> throw MathParseException("Invalid relational operator")
+                        val ops = mutableListOf<MathExpr.RelOp>()
+                        val operands = mutableListOf(left)
+                        while (true) {
+                            val opKind = peek()?.kind ?: break
+                            val relOp = when (opKind) {
+                                Kind.LT -> MathExpr.RelOp.LT
+                                Kind.LE -> MathExpr.RelOp.LE
+                                Kind.GT -> MathExpr.RelOp.GT
+                                Kind.GE -> MathExpr.RelOp.GE
+                                Kind.EQEQ -> MathExpr.RelOp.EQ
+                                Kind.NEQ -> MathExpr.RelOp.NE
+                                else -> break
+                            }
+                            take()
+                            ops += relOp
+                            operands += expression(6)
                         }
-                        val right = expression(6)
-                        left = MathExpr.Relational(relOp, left, right)
+                        var chained: MathExpr = MathExpr.Relational(ops[0], operands[0], operands[1])
+                        for (i in 1 until ops.size) {
+                            chained = MathExpr.Relational(
+                                MathExpr.RelOp.AND,
+                                chained,
+                                MathExpr.Relational(ops[i], operands[i], operands[i + 1])
+                            )
+                        }
+                        left = chained
                         continue
                     }
                     if (next == Kind.CONV) {
@@ -856,13 +887,13 @@ class LatexToSymjaTranspiler {
                 val arg = if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21)
                 MathExpr.DiscreteFourierTransform(arg, inverse = true)
             }
-            "zc", "Zc", "ZC" -> {
+            "zc", "Zc", "zC", "ZC" -> {
                 need(Kind.LP)
                 val args = arguments(Kind.RP)
                 expect(args.size == 2, "Zc requires (C, s)")
                 MathExpr.Binary(MathExpr.Op.DIVIDE, MathExpr.Number("1"), MathExpr.Binary(MathExpr.Op.MULTIPLY, args[1], args[0]))
             }
-            "zl", "Zl", "ZL" -> {
+            "zl", "Zl", "zL", "ZL" -> {
                 need(Kind.LP)
                 val args = arguments(Kind.RP)
                 expect(args.size == 2, "Zl requires (L, s)")
@@ -961,34 +992,63 @@ class LatexToSymjaTranspiler {
         val ESCAPED_LBRACE_REGEX = Regex("""(?<!\\)\\\{""")
         val ESCAPED_RBRACE_REGEX = Regex("""(?<!\\)\\\}""")
         val PUNCTUATION_SPACING_REGEX = Regex("""(?<!\\)\\[,;:!]""")
-        val LE_REGEX = Regex("""\\(?:le|leq)(?![a-zA-Z])""")
-        val GE_REGEX = Regex("""\\(?:ge|geq)(?![a-zA-Z])""")
-        val NEQ_REGEX = Regex("""\\neq(?![a-zA-Z])""")
-        val OTHERWISE_REGEX = Regex("""\\text\s*\{\s*otherwise\s*\}|\botherwise\b""")
-        val IF_REGEX = Regex("""\\text\s*\{\s*if\s*\}|\bif\b""")
-        val PARALLEL_WORD_REGEX = Regex("""\\parallel""")
+        val LE_REGEX = Regex("""(?<!\\)\\(?:le|leq)(?![a-zA-Z])""")
+        val GE_REGEX = Regex("""(?<!\\)\\(?:ge|geq)(?![a-zA-Z])""")
+        val NEQ_REGEX = Regex("""(?<!\\)\\neq(?![a-zA-Z])""")
+        val OTHERWISE_REGEX = Regex("""(?<!\\)\\text\s*\{\s*otherwise\s*\}|\botherwise\b""")
+        val IF_REGEX = Regex("""(?<!\\)\\text\s*\{\s*if\s*\}|\bif\b""")
+        val PARALLEL_WORD_REGEX = Regex("""(?<!\\)\\parallel(?![a-zA-Z])""")
         val PARALLEL_BARS_REGEX = Regex("""\\\|""")
-        val PARTIAL_REGEX = Regex("""\\partial\b""")
-        val DELTA_DIFF_QUOTIENT_REGEX = Regex("""\\frac\s*\{\s*\\(?:delta|Delta)\s*([A-Za-z]+)\s*\}\s*\{\s*\\(?:delta|Delta)\s*([A-Za-z]+)\s*\}""")
-        val DELTA_DIFF_OPERATOR_REGEX = Regex("""\\frac\s*\{\s*\\(?:delta|Delta)\s*\}\s*\{\s*\\(?:delta|Delta)\s*([A-Za-z]+)\s*\}""")
-        val PM_REGEX = Regex("""\\pm\b""")
-        val MP_REGEX = Regex("""\\mp\b""")
-        val EQUIV_REGEX = Regex("""\\equiv\b""")
-        val PROPTO_REGEX = Regex("""\\propto\b""")
-        val LEFTARROW_REGEX = Regex("""\\leftarrow\b""")
-        val IINT_REGEX = Regex("""\\iint\b""")
-        val IIINT_REGEX = Regex("""\\iiint\b""")
-        val OINT_REGEX = Regex("""\\oint\b""")
-        val FOURIER_REGEX = Regex("""\\mathcal\s*(?:\{\s*F\s*\}|F\b)""")
-        val DEG_REGEX = Regex("""\\operatorname\s*\{\s*deg\s*\}\s*\(([^)]+)\)""")
-        val RAD_REGEX = Regex("""\\operatorname\s*\{\s*rad\s*\}\s*\(([^)]+)\)""")
-        val FONT_WRAPPERS_REGEX = Regex("""\\(?:vec|mathbf|boldsymbol|mathrm|text)\s*\{([^\\\}]+)\}""")
-        val MATHRM_D_REGEX = Regex("""\\mathrm\s*\{\s*d\s*\}""")
-        val ILAPLACE_REGEX = Regex("""\\mathcal\s*(?:\{\s*L\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*L\s*\}|L\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")
-        val IZTRANS_REGEX = Regex("""\\mathcal\s*(?:\{\s*Z\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*Z\s*\}|Z\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")
-        val LAPLACE_REGEX = Regex("""\\mathcal\s*(?:\{\s*L\s*\}|L\b)(?!\s*\^)""")
-        val ZTRANS_REGEX = Regex("""\\mathcal\s*(?:\{\s*Z\s*\}|Z\b)(?!\s*\^)""")
-        val OPERATOR_NAME_REGEX = Regex("""\\operatorname\s*\{\s*(sin|cos|tan|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|ln|log|exp|sqrt|abs|factorial|det|transpose|inverse|eigenvalues|eig|eigenvectors|tr|trace|rank|rref|Re|re|Im|im|conj|conjugate|arg|laplace|ilaplace|ztrans|iztrans|fourier|prod|lim|sum|grad|div|curl|step|unitstep|delta|dirac|diracdelta|taylor|series|conv|cconv|dft|idft|linreg|polyreg|mean|stdev)\s*\}""")
+        val PARTIAL_REGEX = Regex("""(?<!\\)\\partial\b""")
+        val DELTA_DIFF_QUOTIENT_REGEX = Regex("""(?<!\\)\\frac\s*\{\s*\\(?:delta|Delta)\s*([A-Za-z]+)\s*\}\s*\{\s*\\(?:delta|Delta)\s*([A-Za-z]+)\s*\}""")
+        val DELTA_DIFF_OPERATOR_REGEX = Regex("""(?<!\\)\\frac\s*\{\s*\\(?:delta|Delta)\s*\}\s*\{\s*\\(?:delta|Delta)\s*([A-Za-z]+)\s*\}""")
+        val PM_REGEX = Regex("""(?<!\\)\\pm\b""")
+        val MP_REGEX = Regex("""(?<!\\)\\mp\b""")
+        val EQUIV_REGEX = Regex("""(?<!\\)\\equiv\b""")
+        val PROPTO_REGEX = Regex("""(?<!\\)\\propto\b""")
+        val LEFTARROW_REGEX = Regex("""(?<!\\)\\leftarrow\b""")
+        val IINT_REGEX = Regex("""(?<!\\)\\iint\b""")
+        val IIINT_REGEX = Regex("""(?<!\\)\\iiint\b""")
+        val OINT_REGEX = Regex("""(?<!\\)\\oint\b""")
+        val FOURIER_REGEX = Regex("""(?<!\\)\\mathcal\s*(?:\{\s*F\s*\}|F\b)""")
+        val DEG_HEAD_REGEX = Regex("""(?<!\\)\\operatorname\s*\{\s*deg\s*\}\s*\(""")
+        val RAD_HEAD_REGEX = Regex("""(?<!\\)\\operatorname\s*\{\s*rad\s*\}\s*\(""")
+        val FONT_WRAPPERS_REGEX = Regex("""(?<!\\)\\(?:vec|mathbf|boldsymbol|mathrm|text)\s*\{([^\\\}]+)\}""")
+        val MATHRM_D_REGEX = Regex("""(?<!\\)\\mathrm\s*\{\s*d\s*\}""")
+        val ILAPLACE_REGEX = Regex("""(?<!\\)\\mathcal\s*(?:\{\s*L\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*L\s*\}|L\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")
+        val IZTRANS_REGEX = Regex("""(?<!\\)\\mathcal\s*(?:\{\s*Z\s*\^\s*(?:\{\s*-1\s*\}|-1)\s*\}|(?:\{\s*Z\s*\}|Z\b)\s*\^\s*(?:\{\s*-1\s*\}|-1))""")
+        val LAPLACE_REGEX = Regex("""(?<!\\)\\mathcal\s*(?:\{\s*L\s*\}|L\b)(?!\s*\^)""")
+        val ZTRANS_REGEX = Regex("""(?<!\\)\\mathcal\s*(?:\{\s*Z\s*\}|Z\b)(?!\s*\^)""")
+        val OPERATOR_NAME_REGEX = Regex("""(?<!\\)\\operatorname\s*\{\s*(sin|cos|tan|arcsin|arccos|arctan|asin|acos|atan|sinh|cosh|tanh|ln|log|exp|sqrt|abs|factorial|det|transpose|inverse|eigenvalues|eig|eigenvectors|tr|trace|rank|rref|Re|re|Im|im|conj|conjugate|arg|laplace|ilaplace|ztrans|iztrans|fourier|prod|lim|sum|grad|div|curl|step|unitstep|delta|dirac|diracdelta|taylor|series|conv|cconv|dft|idft|linreg|polyreg|mean|stdev)\s*\}""")
+
+        fun replaceBalancedCall(input: String, head: Regex, transform: (String) -> String): String {
+            val sb = StringBuilder()
+            var cursor = 0
+            while (cursor < input.length) {
+                val match = head.find(input, cursor) ?: break
+                val openIdx = match.range.last
+                var depth = 1
+                var i = openIdx + 1
+                while (i < input.length && depth > 0) {
+                    when (input[i]) {
+                        '(' -> depth++
+                        ')' -> depth--
+                    }
+                    i++
+                }
+                if (depth != 0) {
+                    sb.append(input, cursor, match.range.last + 1)
+                    cursor = match.range.last + 1
+                } else {
+                    val inner = input.substring(openIdx + 1, i - 1)
+                    sb.append(input, cursor, match.range.first)
+                    sb.append(transform(inner))
+                    cursor = i
+                }
+            }
+            sb.append(input, cursor, input.length)
+            return sb.toString()
+        }
         val SUBSCRIPT_IDENTIFIER_REGEX = Regex("[A-Za-z0-9]+")
         val opens = setOf(Kind.LP, Kind.LB, Kind.LS, Kind.BEGIN)
         val closes = setOf(Kind.RP, Kind.RB, Kind.RS, Kind.END)

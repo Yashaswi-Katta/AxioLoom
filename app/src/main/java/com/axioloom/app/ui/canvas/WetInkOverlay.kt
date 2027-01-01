@@ -157,6 +157,23 @@ private class InkInputLayout(
     private var eraserScreenPos: Offset? = null
     private var downScreenPos: Offset? = null
 
+    private val fallbackPaint = android.graphics.Paint().apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 3.5f
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeJoin = android.graphics.Paint.Join.ROUND
+        isAntiAlias = true
+    }
+    private val hoverPaint = android.graphics.Paint().apply {
+        strokeWidth = 1.6f
+        isAntiAlias = true
+        alpha = 200
+    }
+    private val eraserPaint = android.graphics.Paint().apply {
+        strokeWidth = 1.5f
+        isAntiAlias = true
+    }
+
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean = true
         override fun onDoubleTap(event: MotionEvent): Boolean {
@@ -275,44 +292,30 @@ private class InkInputLayout(
             val save = canvas.save()
             try {
                 canvas.concat(viewport.worldToScreenMatrix())
-                val paint = android.graphics.Paint().apply {
-                    color = inkColorInt
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 3.5f
-                    strokeCap = android.graphics.Paint.Cap.ROUND
-                    strokeJoin = android.graphics.Paint.Join.ROUND
-                    isAntiAlias = true
-                }
-                canvas.drawPath(fallbackPath, paint)
+                fallbackPaint.color = inkColorInt
+                canvas.drawPath(fallbackPath, fallbackPaint)
             } finally {
                 canvas.restoreToCount(save)
             }
         }
 
         hoverScreenPos?.let { pos ->
-            val paint = android.graphics.Paint().apply {
-                color = hoverColorInt
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 1.6f
-                isAntiAlias = true
-                alpha = 200
-            }
-            canvas.drawCircle(pos.x, pos.y, 12f, paint)
-            paint.style = android.graphics.Paint.Style.FILL
-            canvas.drawCircle(pos.x, pos.y, 2f, paint)
+            hoverPaint.color = hoverColorInt
+            hoverPaint.alpha = 200
+            hoverPaint.style = android.graphics.Paint.Style.STROKE
+            canvas.drawCircle(pos.x, pos.y, 12f, hoverPaint)
+            hoverPaint.style = android.graphics.Paint.Style.FILL
+            canvas.drawCircle(pos.x, pos.y, 2f, hoverPaint)
         }
 
         eraserScreenPos?.let { pos ->
-            val paint = android.graphics.Paint().apply {
-                color = eraserColorInt
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 1.5f
-                isAntiAlias = true
-            }
-            canvas.drawCircle(pos.x, pos.y, 22f, paint)
-            paint.style = android.graphics.Paint.Style.FILL
-            paint.alpha = 28
-            canvas.drawCircle(pos.x, pos.y, 22f, paint)
+            eraserPaint.color = eraserColorInt
+            eraserPaint.alpha = 255
+            eraserPaint.style = android.graphics.Paint.Style.STROKE
+            canvas.drawCircle(pos.x, pos.y, 22f, eraserPaint)
+            eraserPaint.style = android.graphics.Paint.Style.FILL
+            eraserPaint.alpha = 28
+            canvas.drawCircle(pos.x, pos.y, 22f, eraserPaint)
         }
     }
 

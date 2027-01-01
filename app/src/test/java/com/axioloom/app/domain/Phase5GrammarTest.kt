@@ -101,4 +101,36 @@ class Phase5GrammarTest {
         val solve = resolved.intent as MathIntent.EquationSolve
         assertEquals("x", solve.targetVar)
     }
+
+    @Test
+    fun chainedRelationalsCompileToLogicalAnd() {
+        val transpiled = parser.transpile("0 < x < 1")
+        assertTrue(transpiled.intent is MathIntent.EvaluationQuery)
+        val expr = (transpiled.intent as MathIntent.EvaluationQuery).expression
+        assertTrue(expr is MathExpr.Relational)
+        val rel = expr as MathExpr.Relational
+        assertEquals(MathExpr.RelOp.AND, rel.op)
+        assertTrue(rel.left is MathExpr.Relational && (rel.left as MathExpr.Relational).op == MathExpr.RelOp.LT)
+        assertTrue(rel.right is MathExpr.Relational && (rel.right as MathExpr.Relational).op == MathExpr.RelOp.LT)
+        assertEquals("((0<x)&&(x<1))", transpiled.canonicalSymja)
+    }
+
+    @Test
+    fun balancedDegRadBareCallsImpedanceAndOdeScanWork() {
+        val degNested = parser.transpile("\\operatorname{deg}(2*(3+4)) =")
+        assertEquals("(((2*(3+4))*Pi)/180)", degNested.canonicalSymja)
+
+        val zc = parser.transpile("zC(C, s) =")
+        assertTrue(zc.canonicalSymja.contains("1/(s*"))
+
+        val zl = parser.transpile("zL(L, s) =")
+        assertEquals("(s*L)", zl.canonicalSymja)
+
+        val meanCall = parser.transpile("mean({1, 2, 3}) =")
+        assertEquals("N(Mean({1,2,3}))", meanCall.canonicalSymja)
+
+        val odeMulti = parser.transpile("f(x) = y'(x) + f'(x)")
+        assertTrue("Expected OdeSolve when matching derivative appears second on RHS", odeMulti.intent is MathIntent.OdeSolve)
+        assertEquals("f", (odeMulti.intent as MathIntent.OdeSolve).dependentVar)
+    }
 }

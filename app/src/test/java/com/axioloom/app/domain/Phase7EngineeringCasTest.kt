@@ -121,4 +121,46 @@ class Phase7EngineeringCasTest {
             cas.close()
         }
     }
+
+    @Test
+    fun matrixAnalyzerHandlesSymbolNamedLambda() = runBlocking {
+        val cas = OfflineCasEngine()
+        try {
+            cas.warmUp()
+            val transpiled = parser.transpile("\\begin{pmatrix} \\lambda & 0 \\\\ 0 & 2 \\end{pmatrix} =")
+            val mat = (transpiled.intent as MathIntent.EvaluationQuery).expression as com.axioloom.app.domain.model.MathExpr.Matrix
+            val analysis = com.axioloom.app.domain.cas.MatrixAnalyzer(cas).analyzeMatrix(mat)
+            assertTrue("Matrix with user variable lambda should verify Cayley-Hamilton", analysis.cayleyHamiltonVerified)
+            assertEquals("Expected 2 eigenvalues for 2x2 matrix", 2, analysis.eigenvalues.size)
+            val substituted = analysis.eigenvalues.map { eig ->
+                cas.evalRaw("Simplify(ReplaceAll($eig, lambda -> 5))").trim()
+            }.toSet()
+            assertEquals("Eigenvalues at lambda=5 should be {2, 5}", setOf("2", "5"), substituted)
+        } finally {
+            cas.close()
+        }
+    }
+
+    @Test
+    fun calculusTheoremAnalyzerHandlesTautologiesAndDomainChecks() = runBlocking {
+        val cas = OfflineCasEngine()
+        try {
+            cas.warmUp()
+            val analyzer = com.axioloom.app.domain.cas.CalculusTheoremAnalyzer(cas)
+
+            val rollesConst = analyzer.verifyRolles("5", "x", 0.0, 2.0)
+            assertTrue("Constant function should satisfy Rolle's theorem identically: ${rollesConst.summary}", rollesConst.isValid && rollesConst.rootsC.isNotEmpty())
+
+            val lagrangeLin = analyzer.verifyLagrange("2*x + 1", "x", 0.0, 4.0)
+            assertTrue("Linear function should satisfy Lagrange MVT identically: ${lagrangeLin.summary}", lagrangeLin.isValid && lagrangeLin.rootsC.isNotEmpty())
+
+            val absCorner = analyzer.verifyRolles("Abs(x)", "x", -1.0, 1.0)
+            assertTrue("Abs(x) must not be differentiable on (-1, 1)", absCorner.continuous && !absCorner.differentiable && !absCorner.isValid)
+
+            val sqrtDomain = analyzer.verifyLagrange("Sqrt(x)", "x", -1.0, 1.0)
+            assertTrue("Sqrt(x) must fail real continuity on [-1, 1]", !sqrtDomain.continuous && !sqrtDomain.isValid)
+        } finally {
+            cas.close()
+        }
+    }
 }
