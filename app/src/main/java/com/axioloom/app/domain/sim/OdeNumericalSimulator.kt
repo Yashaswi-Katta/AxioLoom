@@ -96,6 +96,8 @@ object OdeNumericalSimulator {
         initialStepSize: Double = 0.01
     ): OdeTrajectory {
         val n = initialState.size
+        require(n > 0) { "Initial state must not be empty" }
+        require(tMax > t0) { "tMax must be greater than t0" }
         var t = t0
         var y = initialState.clone()
         var h = max(1e-6, min(initialStepSize, (tMax - t0) / 10.0))
@@ -164,6 +166,11 @@ object OdeNumericalSimulator {
                 0.9 * (1.0 / err).pow(0.2).coerceIn(0.2, 5.0)
             } else 2.0
 
+            if (yNext.any { !it.isFinite() }) {
+                h *= 0.2
+                if (h < 1e-12) break
+                continue
+            }
             if (err <= 1.0 || h <= 1e-12) {
                 // Accept step
                 t += h

@@ -68,14 +68,16 @@ fun FunctionPlotCard(
     }
 
     // 1. Cartesian Points
-    val cartesianPoints = remember(functionDef, boundValues, xMin, xMax) {
+    val functionMap = remember(allFunctions) { allFunctions.associateBy { it.funcName } }
+    val cartesianPoints = remember(functionDef, boundValues, functionMap, xMin, xMax) {
         FastPlotEvaluator.sample(
             expr = functionDef.body,
             paramName = paramName,
             xMin = xMin,
             xMax = xMax,
             sampleCount = 180,
-            bindings = boundValues
+            bindings = boundValues,
+            functions = functionMap
         )
     }
 

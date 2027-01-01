@@ -173,7 +173,8 @@ object FastNumericPropagator {
                 MathExpr.Op.MULTIPLY -> left * right
                 MathExpr.Op.DIVIDE -> if (right == 0.0) Double.NaN else left / right
                 MathExpr.Op.POWER -> {
-                    if (left < 0.0 && right != right.roundToInt().toDouble()) Double.NaN
+                    val isIntExp = right.isFinite() && floor(right) == right
+                    if (left < 0.0 && !isIntExp) Double.NaN
                     else left.pow(right)
                 }
                 MathExpr.Op.PARALLEL -> if (left + right == 0.0) Double.NaN else (left * right) / (left + right)
@@ -259,17 +260,30 @@ object FastNumericPropagator {
             if (mag.isNaN() || deg.isNaN()) Double.NaN else mag * cos(deg * Math.PI / 180.0)
         }
         is MathExpr.Derivative -> {
-            val step = 1e-4
-            val x0 = bindings[expr.variable] ?: 0.0
-            if (expr.order <= 1) {
-                val y1 = evaluateExpr(expr.body, bindings + (expr.variable to x0 + step), functions, depth)
-                val y0 = evaluateExpr(expr.body, bindings + (expr.variable to x0 - step), functions, depth)
-                if (y1.isNaN() || y0.isNaN()) Double.NaN else (y1 - y0) / (2.0 * step)
-            } else {
-                val lowerOrder = expr.copy(order = expr.order - 1)
-                val d1 = evaluateExpr(lowerOrder, bindings + (expr.variable to x0 + step), functions, depth + 1)
-                val d0 = evaluateExpr(lowerOrder, bindings + (expr.variable to x0 - step), functions, depth + 1)
-                if (d1.isNaN() || d0.isNaN()) Double.NaN else (d1 - d0) / (2.0 * step)
+            if (depth > 16 || expr.order < 1 || expr.order > 4) Double.NaN else {
+                val x0 = bindings[expr.variable] ?: 0.0
+                when (expr.order) {
+                    1 -> {
+                        val step = 1e-5
+                        val y1 = evaluateExpr(expr.body, bindings + (expr.variable to x0 + step), functions, depth + 1)
+                        val y0 = evaluateExpr(expr.body, bindings + (expr.variable to x0 - step), functions, depth + 1)
+                        if (y1.isNaN() || y0.isNaN()) Double.NaN else (y1 - y0) / (2.0 * step)
+                    }
+                    2 -> {
+                        val step = 1e-3
+                        val y1 = evaluateExpr(expr.body, bindings + (expr.variable to x0 + step), functions, depth + 1)
+                        val ym = evaluateExpr(expr.body, bindings + (expr.variable to x0), functions, depth + 1)
+                        val y0 = evaluateExpr(expr.body, bindings + (expr.variable to x0 - step), functions, depth + 1)
+                        if (y1.isNaN() || ym.isNaN() || y0.isNaN()) Double.NaN else (y1 - 2.0 * ym + y0) / (step * step)
+                    }
+                    else -> {
+                        val step = 1e-2
+                        val lowerOrder = expr.copy(order = expr.order - 1)
+                        val d1 = evaluateExpr(lowerOrder, bindings + (expr.variable to x0 + step), functions, depth + 1)
+                        val d0 = evaluateExpr(lowerOrder, bindings + (expr.variable to x0 - step), functions, depth + 1)
+                        if (d1.isNaN() || d0.isNaN()) Double.NaN else (d1 - d0) / (2.0 * step)
+                    }
+                }
             }
         }
         is MathExpr.Sum -> {
@@ -287,7 +301,20 @@ object FastNumericPropagator {
         }
         is MathExpr.Limit -> {
             val towardVal = evaluateExpr(expr.toward, bindings, functions, depth)
-            if (towardVal.isNaN()) Double.NaN else evaluateExpr(expr.body, bindings + (expr.variable to towardVal), functions, depth)
+            if (towardVal.isNaN()) Double.NaN else if (!towardVal.isFinite()) {
+                val probe = if (towardVal > 0) 1e6 else -1e6
+                evaluateExpr(expr.body, bindings + (expr.variable to probe), functions, depth + 1)
+            } else {
+                val direct = evaluateExpr(expr.body, bindings + (expr.variable to towardVal), functions, depth + 1)
+                if (direct.isFinite()) direct else {
+                    val eps = 1e-6 * max(1.0, abs(towardVal))
+                    val left = evaluateExpr(expr.body, bindings + (expr.variable to towardVal - eps), functions, depth + 1)
+                    val right = evaluateExpr(expr.body, bindings + (expr.variable to towardVal + eps), functions, depth + 1)
+                    if (left.isFinite() && right.isFinite() && abs(left - right) <= 1e-2 * max(1.0, max(abs(left), abs(right)))) {
+                        (left + right) / 2.0
+                    } else Double.NaN
+                }
+            }
         }
         is MathExpr.Matrix -> Double.NaN
         is MathExpr.LaplaceTransform,

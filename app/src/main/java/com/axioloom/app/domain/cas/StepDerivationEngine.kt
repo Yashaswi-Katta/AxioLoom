@@ -173,7 +173,8 @@ object StepDerivationEngine {
                 if (expr.lower != null && expr.upper != null) {
                     try {
                         val bodyCompiled = SymjaCompiler.expression(expr.body, bindings)
-                        val indefCommand = "Integrate(${bodyCompiled.command}, ${expr.variable})"
+                        val encodedVar = SymjaCompiler.encode(expr.variable)
+                        val indefCommand = "Integrate(${bodyCompiled.command}, $encodedVar)"
                         val antiderivLatex = cas.evalCommandToLatex(indefCommand, bodyCompiled.latexAliases)
                         val lowerLatex = cas.evalCommandToLatex(SymjaCompiler.expression(expr.lower, bindings).command)
                         val upperLatex = cas.evalCommandToLatex(SymjaCompiler.expression(expr.upper, bindings).command)
@@ -201,7 +202,8 @@ object StepDerivationEngine {
             is MathExpr.InverseLaplaceTransform -> {
                 try {
                     val innerCompiled = SymjaCompiler.expression(expr.expr, bindings)
-                    val decompCmd = "Apart(${innerCompiled.command}, ${expr.freqVar})"
+                    val encodedFreq = SymjaCompiler.encode(expr.freqVar)
+                    val decompCmd = "Apart(${innerCompiled.command}, $encodedFreq)"
                     val decompLatex = cas.evalCommandToLatex(decompCmd, innerCompiled.latexAliases)
                     if (decompLatex != innerCompiled.command) {
                         steps.add(DerivationStep("Partial Fraction Decomposition", decompLatex))

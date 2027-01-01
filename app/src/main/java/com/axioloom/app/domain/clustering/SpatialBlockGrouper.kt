@@ -147,7 +147,12 @@ class SpatialBlockGrouper {
             }
         }
         return best?.let { (first, second) ->
-            Offset(bestRight, (first.bounds.center.y + second.bounds.center.y) / 2f)
+            // Only treat '=' as a terminal evaluation anchor if no other stroke sits to its right
+            val hasTrailingStroke = strokes.any { s ->
+                s !== first.geometry && s !== second.geometry && s.centerlineBounds.left > bestRight
+            }
+            if (hasTrailingStroke) null
+            else Offset(bestRight, (first.bounds.center.y + second.bounds.center.y) / 2f)
         }
     }
 

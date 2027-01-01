@@ -233,7 +233,7 @@ class OnnxHmerEngine(
             is HmerModelConfig.SingleGraph -> cfg.modelAsset
             is HmerModelConfig.EncoderDecoder -> cfg.encoderAsset
         }
-        asset.startsWith("/") || asset.contains("custom_models")
+        asset.startsWith("/") || asset.contains("custom_hmer") || asset.contains("custom_models")
     }
 
     private fun isSyntheticSession(session: OrtSession): Boolean {
@@ -390,6 +390,7 @@ class OnnxHmerEngine(
                 var beams = listOf(BeamHypothesis(tokens = listOf(model.vocabulary.startId), logProb = 0.0))
                 var stepIndex = 0
                 while (stepIndex < config.maxSequenceLength && beams.any { !it.isEnded }) {
+                    val endedBeams = beams.filter { it.isEnded }
                     val activeBeams = beams.filter { !it.isEnded }
                     val logitsList = mutableListOf<FloatArray>()
                     for (hyp in activeBeams) {
@@ -410,8 +411,8 @@ class OnnxHmerEngine(
                         }
                         logitsList.add(lastStepLogits)
                     }
-                    beams = beamDecoder.step(activeBeams, logitsList, stepIndex, config.maxSequenceLength)
-                    beams = beams.sortedByDescending { it.lengthPenalizedScore() }.distinctBy { it.tokens }.take(3)
+                    val expanded = beamDecoder.step(activeBeams, logitsList, stepIndex, config.maxSequenceLength)
+                    beams = (endedBeams + expanded).sortedByDescending { it.lengthPenalizedScore() }.distinctBy { it.tokens }.take(3)
                     stepIndex++
                 }
                 val best = beamDecoder.bestHypothesis(beams)
@@ -508,6 +509,7 @@ class OnnxHmerEngine(
                     var beams = listOf(BeamHypothesis(tokens = listOf(model.vocabulary.startId), logProb = 0.0, coverage = if (hasExternalCoverage) initialCoverage else null))
                     var stepIndex = 0
                     while (stepIndex < config.maxSequenceLength && beams.any { !it.isEnded }) {
+                        val endedBeams = beams.filter { it.isEnded }
                         val activeBeams = beams.filter { !it.isEnded }
                         val logitsList = mutableListOf<FloatArray>()
                         val coverageList = mutableListOf<FloatArray?>()
@@ -543,8 +545,8 @@ class OnnxHmerEngine(
                             coverageList.add(nextCov)
                         }
 
-                        beams = beamDecoder.step(activeBeams, logitsList, stepIndex, config.maxSequenceLength, coverageList)
-                        beams = beams.sortedByDescending { it.lengthPenalizedScore() }.distinctBy { it.tokens }.take(3)
+                        val expanded = beamDecoder.step(activeBeams, logitsList, stepIndex, config.maxSequenceLength, coverageList)
+                        beams = (endedBeams + expanded).sortedByDescending { it.lengthPenalizedScore() }.distinctBy { it.tokens }.take(3)
                         stepIndex++
                     }
                     val best = beamDecoder.bestHypothesis(beams)

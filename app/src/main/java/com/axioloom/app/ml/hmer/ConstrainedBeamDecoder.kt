@@ -168,9 +168,12 @@ class ConstrainedBeamDecoder(
 
         if (tokenText in setOf("\\frac", "\\dfrac", "\\tfrac")) {
             newPendingGroups += 2
-            newInsideFraction = true
-            newFractionPart = 0
-            newNumHasD = false
+            // Do not overwrite outer fraction tracking when already nested inside a fraction
+            if (!newInsideFraction) {
+                newInsideFraction = true
+                newFractionPart = 0
+                newNumHasD = false
+            }
         } else if (tokenText in setOf("\\sqrt", "_", "^")) {
             newPendingGroups += 1
         }
@@ -244,24 +247,13 @@ class ConstrainedBeamDecoder(
             val mask = computeSyntaxMask(hyp, stepIndex, maxSequenceLength)
             val logProbs = logSoftmax(logits, mask)
 
-            // Syntax-guided contextual boost for differentials (dy/dx, \partial y/\partial x)
-            if (hyp.insideFraction && hyp.tokens.isNotEmpty() && hyp.tokens.last() == openBraceId) {
-                if (hyp.fractionPart == 2 && hyp.numeratorHasD) {
-                    // Start of denominator when numerator contained differential 'd' or '\partial'
-                    if (dId != null && dId < logProbs.size && logProbs[dId].isFinite()) {
-                        logProbs[dId] += 1.5
-                    }
-                    if (partialId != null && partialId < logProbs.size && logProbs[partialId].isFinite()) {
-                        logProbs[partialId] += 1.2
-                    }
-                } else if (hyp.fractionPart == 1) {
-                    // Start of numerator in fraction
-                    if (dId != null && dId < logProbs.size && logProbs[dId].isFinite()) {
-                        logProbs[dId] += 0.5
-                    }
-                    if (partialId != null && partialId < logProbs.size && logProbs[partialId].isFinite()) {
-                        logProbs[partialId] += 0.5
-                    }
+            // Only boost differential 'd'/'\partial' in denominator when numerator already began with a differential
+            if (hyp.insideFraction && hyp.fractionPart == 2 && hyp.numeratorHasD && hyp.tokens.isNotEmpty() && hyp.tokens.last() == openBraceId) {
+                if (dId != null && dId < logProbs.size && logProbs[dId].isFinite()) {
+                    logProbs[dId] += 0.8
+                }
+                if (partialId != null && partialId < logProbs.size && logProbs[partialId].isFinite()) {
+                    logProbs[partialId] += 0.8
                 }
             }
 

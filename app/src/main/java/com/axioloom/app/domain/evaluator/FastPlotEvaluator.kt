@@ -52,7 +52,8 @@ object FastPlotEvaluator {
                 MathExpr.Op.MULTIPLY -> left * right
                 MathExpr.Op.DIVIDE -> if (right == 0.0) Double.NaN else left / right
                 MathExpr.Op.POWER -> {
-                    if (left < 0.0 && right != right.roundToInt().toDouble()) Double.NaN
+                    val isIntExp = right.isFinite() && kotlin.math.floor(right) == right
+                    if (left < 0.0 && !isIntExp) Double.NaN
                     else left.pow(right)
                 }
                 MathExpr.Op.PARALLEL -> if (left + right == 0.0) Double.NaN else (left * right) / (left + right)
@@ -176,7 +177,8 @@ object FastPlotEvaluator {
         xMin: Double,
         xMax: Double,
         sampleCount: Int = 160,
-        bindings: Map<String, Double> = emptyMap()
+        bindings: Map<String, Double> = emptyMap(),
+        functions: Map<String, MathIntent.FunctionDef> = emptyMap()
     ): List<Pair<Double, Double>> {
         require(sampleCount >= 2)
         require(xMin < xMax)
@@ -186,7 +188,7 @@ object FastPlotEvaluator {
         for (i in 0 until sampleCount) {
             val x = xMin + i * step
             params[paramName] = x
-            val y = evaluate(expr, params, bindings)
+            val y = evaluate(expr, params, bindings, functions)
             result.add(x to if (y.isFinite()) y else Double.NaN)
         }
         return result
