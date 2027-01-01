@@ -44,11 +44,13 @@ sealed class HmerModelConfig {
         val imageInput: String = "input_image",
         val encoderMaskInput: String? = "image_mask",
         val featureOutput: String = "feature_map",
+        val encoderFeatureMaskOutput: String? = "feature_mask",
         val decoderFeatureInput: String = "feature_map",
+        val decoderMaskInput: String? = "feature_mask",
         val decoderTokenInput: String = "tokens",
-        val decoderCoverageInput: String = "coverage_past",
+        val decoderCoverageInput: String? = null,
         val decoderLogitsOutput: String = "logits",
-        val decoderCoverageOutput: String = "coverage",
+        val decoderCoverageOutput: String? = null,
         val imageMaskValue: Float = 0f,
         override val maxSequenceLength: Int = DEFAULT_MAX_SEQUENCE_LENGTH
     ) : HmerModelConfig() {
@@ -262,9 +264,9 @@ class OnnxHmerEngine(
                         throw IllegalStateException("Synthetic verification stub ignored in interactive workspace")
                     }
                     requireInputs(encoder, listOfNotNull(config.imageInput, config.encoderMaskInput))
-                    requireOutputs(encoder, listOf(config.featureOutput))
-                    requireInputs(decoder, listOf(config.decoderFeatureInput, config.decoderTokenInput, config.decoderCoverageInput))
-                    requireOutputs(decoder, listOf(config.decoderLogitsOutput, config.decoderCoverageOutput))
+                    requireOutputs(encoder, listOfNotNull(config.featureOutput, config.encoderFeatureMaskOutput))
+                    requireInputs(decoder, listOfNotNull(config.decoderFeatureInput, config.decoderMaskInput, config.decoderTokenInput, config.decoderCoverageInput))
+                    requireOutputs(decoder, listOfNotNull(config.decoderLogitsOutput, config.decoderCoverageOutput))
                     LoadedModel(config, vocabulary, encoder = encoder, decoder = decoder)
                 }
             }
@@ -435,8 +437,11 @@ class OnnxHmerEngine(
         val encoder = checkNotNull(model.encoder)
         val decoder = checkNotNull(model.decoder)
         val image = imageTensor(raster)
+        val maskShape3d = longArrayOf(1L, raster.height.toLong(), raster.width.toLong())
         val encoderMask = config.encoderMaskInput?.let {
-            floatTensor(raster.buildMaskArray(config.imageMaskValue, 1f), raster.shape())
+            val use3d = config.encoderFeatureMaskOutput != null
+            val shape = if (use3d) maskShape3d else raster.shape()
+            floatTensor(raster.buildMaskArray(config.imageMaskValue, 1f), shape)
         }
         try {
             val encoderInputs = HashMap<String, OnnxTensorLike>()
@@ -446,12 +451,18 @@ class OnnxHmerEngine(
                 val feature = outputTensor(encoded.get(config.featureOutput).orElseThrow {
                     IllegalStateException("Missing encoder output '${config.featureOutput}'")
                 })
+                val featureMask = config.encoderFeatureMaskOutput?.let { maskOut ->
+                    outputTensor(encoded.get(maskOut).orElseThrow {
+                        IllegalStateException("Missing encoder output '$maskOut'")
+                    })
+                }
                 val featureShape = feature.info.shape
                 require(featureShape.size == 4 && featureShape.all { it > 0L }) {
-                    "Encoder feature_map must have a concrete NCHW shape; got ${featureShape.contentToString()}"
+                    "Encoder feature_map must have a concrete 4D shape; got ${featureShape.contentToString()}"
                 }
-                val coverageShape = longArrayOf(1L, 1L, featureShape[2], featureShape[3])
-                val initialCoverage = FloatArray(checkedElementCount(coverageShape))
+                val hasExternalCoverage = config.decoderCoverageInput != null && config.decoderCoverageOutput != null
+                val coverageShape = if (hasExternalCoverage) longArrayOf(1L, 1L, featureShape[2], featureShape[3]) else longArrayOf(1L, 1L, 1L, 1L)
+                val initialCoverage = if (hasExternalCoverage) FloatArray(checkedElementCount(coverageShape)) else FloatArray(0)
 
                 if (decodingStrategy == DecodingStrategy.GREEDY) {
                     val generated = mutableListOf(model.vocabulary.startId)
@@ -460,38 +471,41 @@ class OnnxHmerEngine(
                     var stepIndex = 0
                     while (stepIndex < config.maxSequenceLength && !reachedEnd) {
                         val tokenInput = tokenTensor(generated)
-                        val coverageInput = floatTensor(coverage, coverageShape)
+                        val coverageInput = if (hasExternalCoverage) floatTensor(coverage, coverageShape) else null
                         var nextCoverage: FloatArray? = null
                         val step = try {
                             val inputs = HashMap<String, OnnxTensorLike>()
                             inputs[config.decoderFeatureInput] = feature
+                            if (featureMask != null && config.decoderMaskInput != null) inputs[config.decoderMaskInput] = featureMask
                             inputs[config.decoderTokenInput] = tokenInput
-                            inputs[config.decoderCoverageInput] = coverageInput
+                            if (coverageInput != null && config.decoderCoverageInput != null) inputs[config.decoderCoverageInput] = coverageInput
                             decoder.run(inputs).use { decoded ->
                                 val logits = readFloatTensor(decoded.get(config.decoderLogitsOutput).orElseThrow {
                                     IllegalStateException("Missing decoder output '${config.decoderLogitsOutput}'")
                                 })
-                                val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
-                                    IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
-                                })
-                                require(updatedCoverage.second.contentEquals(coverageShape)) {
-                                    "Decoder coverage shape ${updatedCoverage.second.contentToString()} does not match ${coverageShape.contentToString()}"
+                                if (hasExternalCoverage && config.decoderCoverageOutput != null) {
+                                    val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
+                                        IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
+                                    })
+                                    require(updatedCoverage.second.contentEquals(coverageShape)) {
+                                        "Decoder coverage shape ${updatedCoverage.second.contentToString()} does not match ${coverageShape.contentToString()}"
+                                    }
+                                    nextCoverage = updatedCoverage.first
                                 }
-                                nextCoverage = updatedCoverage.first
                                 selectGreedyToken(logits.first, logits.second, model.vocabulary.size)
                             }
                         } finally {
                             tokenInput.close()
-                            coverageInput.close()
+                            coverageInput?.close()
                         }
-                        coverage = checkNotNull(nextCoverage)
+                        if (hasExternalCoverage) coverage = checkNotNull(nextCoverage)
                         if (step == model.vocabulary.endId) reachedEnd = true else generated += step
                         stepIndex++
                     }
                     return HmerInferenceResult.Recognized(model.vocabulary.decode(generated), generated.drop(1).toList(), reachedEnd)
                 } else {
                     val beamDecoder = ConstrainedBeamDecoder(model.vocabulary, beamWidth = 3)
-                    var beams = listOf(BeamHypothesis(tokens = listOf(model.vocabulary.startId), logProb = 0.0, coverage = initialCoverage))
+                    var beams = listOf(BeamHypothesis(tokens = listOf(model.vocabulary.startId), logProb = 0.0, coverage = if (hasExternalCoverage) initialCoverage else null))
                     var stepIndex = 0
                     while (stepIndex < config.maxSequenceLength && beams.any { !it.isEnded }) {
                         val activeBeams = beams.filter { !it.isEnded }
@@ -500,27 +514,30 @@ class OnnxHmerEngine(
 
                         for (hyp in activeBeams) {
                             val tokenInput = tokenTensor(hyp.tokens)
-                            val coverageInput = floatTensor(hyp.coverage ?: initialCoverage, coverageShape)
+                            val coverageInput = if (hasExternalCoverage) floatTensor(hyp.coverage ?: initialCoverage, coverageShape) else null
                             var stepLogits: FloatArray? = null
                             var nextCov: FloatArray? = null
                             try {
                                 val inputs = HashMap<String, OnnxTensorLike>()
                                 inputs[config.decoderFeatureInput] = feature
+                                if (featureMask != null && config.decoderMaskInput != null) inputs[config.decoderMaskInput] = featureMask
                                 inputs[config.decoderTokenInput] = tokenInput
-                                inputs[config.decoderCoverageInput] = coverageInput
+                                if (coverageInput != null && config.decoderCoverageInput != null) inputs[config.decoderCoverageInput] = coverageInput
                                 decoder.run(inputs).use { decoded ->
                                     val logits = readFloatTensor(decoded.get(config.decoderLogitsOutput).orElseThrow {
                                         IllegalStateException("Missing decoder output '${config.decoderLogitsOutput}'")
                                     })
-                                    val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
-                                        IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
-                                    })
                                     stepLogits = extractFinalStepLogits(logits.first, logits.second, model.vocabulary.size)
-                                    nextCov = updatedCoverage.first
+                                    if (hasExternalCoverage && config.decoderCoverageOutput != null) {
+                                        val updatedCoverage = readFloatTensor(decoded.get(config.decoderCoverageOutput).orElseThrow {
+                                            IllegalStateException("Missing decoder output '${config.decoderCoverageOutput}'")
+                                        })
+                                        nextCov = updatedCoverage.first
+                                    }
                                 }
                             } finally {
                                 tokenInput.close()
-                                coverageInput.close()
+                                coverageInput?.close()
                             }
                             logitsList.add(checkNotNull(stepLogits))
                             coverageList.add(nextCov)
