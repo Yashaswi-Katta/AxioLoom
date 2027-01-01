@@ -2,6 +2,7 @@ package com.axioloom.app.domain.cas
 
 import com.axioloom.app.domain.model.*
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 
 /**
  * A pedagogical breakdown step showing one stage in solving a mathematical problem.
@@ -53,6 +54,8 @@ object StepDerivationEngine {
                 val compiledSub = SymjaCompiler.compile(intent, bindings)
                 val subLatex = cas.evalCommandToLatex("HoldForm(${compiledSub.command})", compiledSub.latexAliases)
                 steps.add(DerivationStep("Variable Substitution ($subText)", subLatex))
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 steps.add(DerivationStep("Variable Context", subText))
             }
@@ -111,12 +114,16 @@ object StepDerivationEngine {
                     val rootsStr = rolles.rootsC.joinToString(", ") { "f'(${String.format(Locale.US, "%.4f", it)})" }
                     steps.add(DerivationStep("Rolle's Theorem [$intervalA, $intervalB]", "$rootsStr = 0"))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
 
         // Step 4: Exact Symbolic Result
         val exactResult = try {
             cas.evaluate(intent, bindings, CasMode.SYMBOLIC, block.transform)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -137,6 +144,8 @@ object StepDerivationEngine {
                     if (numericResult.latex != exactResult.latex && !numericResult.latex.contains("Error")) {
                         steps.add(DerivationStep("Decimal Approximation", "\\approx ${numericResult.latex}"))
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     // Numeric approximation optional
                 }
@@ -172,6 +181,8 @@ object StepDerivationEngine {
                 matrixAnalysis.stepsLatex.forEach { stepText ->
                     steps.add(DerivationStep("Matrix Spectral Decomposition", stepText))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
 
@@ -189,6 +200,8 @@ object StepDerivationEngine {
                         val lowerLatex = cas.evalCommandToLatex(lowerCompiled.command, lowerCompiled.latexAliases)
                         val upperLatex = cas.evalCommandToLatex(upperCompiled.command, upperCompiled.latexAliases)
                         steps.add(DerivationStep("Antiderivative Evaluation [F(x)]_a^b", "\\left[ $antiderivLatex \\right]_{$lowerLatex}^{$upperLatex}"))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {}
                 }
             }
@@ -199,6 +212,8 @@ object StepDerivationEngine {
                         val charPolyCmd = "Det(${matCompiled.command} - lambda * IdentityMatrix(Length(${matCompiled.command})))"
                         val charPolyLatex = cas.evalCommandToLatex(charPolyCmd, matCompiled.latexAliases)
                         steps.add(DerivationStep("Characteristic Polynomial \\det(A - \\lambda I) = 0", "$charPolyLatex = 0"))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {}
                 }
             }
@@ -208,6 +223,8 @@ object StepDerivationEngine {
                     val innerCompiled = SymjaCompiler.expression(expr.expr, innerBindings)
                     val kernelLatex = cas.evalCommandToLatex(innerCompiled.command, innerCompiled.latexAliases)
                     steps.add(DerivationStep("Laplace Integral Definition", "\\int_{0}^{\\infty} \\left( $kernelLatex \\right) e^{-${expr.freqVar} ${expr.timeVar}} \\, d${expr.timeVar}"))
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
             is MathExpr.InverseLaplaceTransform -> {
@@ -221,6 +238,8 @@ object StepDerivationEngine {
                     if (decompLatex != origLatex) {
                         steps.add(DerivationStep("Partial Fraction Decomposition", decompLatex))
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
             is MathExpr.Gradient -> {
@@ -251,6 +270,8 @@ object StepDerivationEngine {
             if (factoredLatex.isNotBlank()) {
                 steps.add(DerivationStep("Standard / Factored Form", "$factoredLatex = 0"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {}
     }
 }

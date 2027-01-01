@@ -142,11 +142,14 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 mutableExternalModelStatus.value = externalModelManager.getStatus()
                 mutableCustomPrototypes.value = prototypeClassifier.getPrototypes().filter { it.isCustom }
                 mutableWarmupError.value = null
-            } catch (failure: Throwable) {
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (failure: Exception) {
                 mutableWarmupError.value = failure.message ?: "Offline CAS warm-up failed"
             }
         }
 
+        val initialEpoch = workspaceEpoch.get()
         viewModelScope.launch(Dispatchers.IO) {
             warmupJob.join()
             pageMutex.withLock {
@@ -159,27 +162,32 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                         ?: notebookRepo.createPage("Main Notebook")
                     mutableCurrentPage.value = activeMeta
 
+                    if (workspaceEpoch.get() != initialEpoch) return@withLock
                     val restored = notebookRepo.loadPage(activeMeta.id, parser, graph)
+                    if (workspaceEpoch.get() != initialEpoch) return@withLock
                     if (restored != null && restored.strokes.isNotEmpty()) {
-                        val currentStrokes = mutableInkWorkspace.value.strokes
-                        if (currentStrokes.isEmpty()) {
-                            restored.blocks.forEach { coordinator.registerTicket(it.ticket) }
-                            mutableInkWorkspace.value = restored
-                            updateCanUndoRedo()
-                        } else {
-                            val mergedStrokes = restored.strokes + currentStrokes
-                            val mergedBlocks = restored.blocks + mutableInkWorkspace.value.blocks
-                            val mergedWorkspace = mutableInkWorkspace.value.copy(
-                                strokes = mergedStrokes.distinctBy { it.id },
-                                blocks = mergedBlocks.distinctBy { it.id },
-                                version = mutableInkWorkspace.value.version + 1
-                            )
-                            restored.blocks.forEach { coordinator.registerTicket(it.ticket) }
-                            mutableInkWorkspace.value = mergedWorkspace
-                            updateCanUndoRedo()
+                        restored.blocks.forEach { coordinator.registerTicket(it.ticket) }
+                        var mergedAny = false
+                        mutableInkWorkspace.update { live ->
+                            if (workspaceEpoch.get() != initialEpoch) {
+                                live
+                            } else if (live.strokes.isEmpty()) {
+                                restored
+                            } else {
+                                mergedAny = true
+                                live.copy(
+                                    strokes = (restored.strokes + live.strokes).distinctBy { it.id },
+                                    blocks = (restored.blocks + live.blocks).distinctBy { it.id },
+                                    version = live.version + 1
+                                )
+                            }
                         }
+                        updateCanUndoRedo()
+                        if (mergedAny) scheduleAutoSave()
                     }
-                } catch (e: Throwable) {
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (e: Exception) {
                     android.util.Log.e("AxioLoomViewModel", "Error loading initial page", e)
                 }
             }
@@ -420,25 +428,38 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                     .filter { it != block.intent?.definedSymbol }
                     .map { it.name }
                     .toSet()
+                val expectedEpoch = workspaceEpoch.get()
+                val expectedTicket = block.ticket
                 val transpiled = parser.transpile(latex, boundSymbols = bound, solveTarget = targetVar)
+                var applied = false
                 mutableInkWorkspace.update { state ->
-                    state.copy(
-                        blocks = state.blocks.map { b ->
-                            if (b.id == blockId) {
-                                b.copy(
-                                    intent = transpiled.intent,
-                                    solveTarget = targetVar,
-                                    status = BlockStatus.Dirty
-                                )
-                            } else b
-                        },
-                        version = state.version + 1
-                    )
+                    if (workspaceEpoch.get() != expectedEpoch || state.blocks.none { it.ticket == expectedTicket }) {
+                        applied = false
+                        state
+                    } else {
+                        applied = true
+                        state.copy(
+                            blocks = state.blocks.map { b ->
+                                if (b.id == blockId) {
+                                    b.copy(
+                                        intent = transpiled.intent,
+                                        solveTarget = targetVar,
+                                        status = BlockStatus.Dirty
+                                    )
+                                } else b
+                            },
+                            version = state.version + 1
+                        )
+                    }
                 }
+                if (!applied) return@launch
                 val liveBlock = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId } ?: return@launch
+                if (workspaceEpoch.get() != expectedEpoch) return@launch
                 graph.upsert(blockId, transpiled.intent, liveBlock.transform)
                 scheduleAutoSave()
-            } catch (failure: Throwable) {
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (failure: Exception) {
                 mutableInputError.value = failure.message ?: "Could not solve for $targetVar"
             }
         }
@@ -503,26 +524,38 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             .map { it.name }
             .toSet()
         try {
+            val expectedTicket = block.ticket
             val transpiled = parser.transpile(newLatex, boundSymbols = bound)
             if (workspaceEpoch.get() != expectedEpoch) return
+            var applied = false
             mutableInkWorkspace.update { state ->
-                state.copy(
-                    blocks = state.blocks.map { b ->
-                        if (b.id == blockId) {
-                            b.copy(
-                                recognizedLatex = transpiled.cleanLatex,
-                                intent = transpiled.intent,
-                                status = BlockStatus.Dirty
-                            )
-                        } else b
-                    },
-                    version = state.version + 1
-                )
+                if (workspaceEpoch.get() != expectedEpoch || state.blocks.none { it.ticket == expectedTicket }) {
+                    applied = false
+                    state
+                } else {
+                    applied = true
+                    state.copy(
+                        blocks = state.blocks.map { b ->
+                            if (b.id == blockId) {
+                                b.copy(
+                                    recognizedLatex = transpiled.cleanLatex,
+                                    intent = transpiled.intent,
+                                    status = BlockStatus.Dirty
+                                )
+                            } else b
+                        },
+                        version = state.version + 1
+                    )
+                }
             }
+            if (!applied) return
             mutableFastNumericOverrides.value = emptyMap()
             val liveBlock = mutableInkWorkspace.value.blocks.firstOrNull { it.id == blockId } ?: return
+            if (workspaceEpoch.get() != expectedEpoch) return
             graph.upsert(blockId, transpiled.intent, liveBlock.transform)
             scheduleAutoSave()
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (_: Exception) {
             mutableFastNumericOverrides.value = emptyMap()
         }
@@ -576,12 +609,15 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             state.copy(blocks = updatedBlocks, version = state.version + 1)
         }
         val updatedPrimary = mutableInkWorkspace.value.blocks.firstOrNull { it.id == primaryId }
+        val updatedTicket = updatedPrimary?.ticket
         updatedPrimary?.let { coordinator.registerTicket(it.ticket) }
         viewModelScope.launch {
             remainingIds.forEach { graph.remove(it) }
             graph.remove(primaryId)
-            if (workspaceEpoch.get() == expectedEpoch && mutableInkWorkspace.value.blocks.any { it.id == primaryId }) {
-                graph.upsert(primaryId, synthesized.intent, updatedPrimary?.transform ?: SymbolicTransform.AUTO)
+            if (workspaceEpoch.get() == expectedEpoch && updatedTicket != null &&
+                mutableInkWorkspace.value.blocks.any { it.ticket == updatedTicket }
+            ) {
+                graph.upsert(primaryId, synthesized.intent, updatedPrimary.transform)
                 scheduleAutoSave()
             }
         }
@@ -648,23 +684,48 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                             is com.axioloom.app.domain.model.MathIntent.FunctionDef -> inT.funcName
                             else -> null
                         }
+                        val recEpoch = workspaceEpoch.get()
                         if (definedVar != null) {
                             val allBound = graph.state.value.symbolOwners.keys.map { it.name }.toSet()
                             mutableInkWorkspace.value.blocks.filter { it.id != ticket.blockId }.forEach { otherBlock ->
+                                if (workspaceEpoch.get() != recEpoch) return@forEach
                                 val eqSolve = otherBlock.intent as? com.axioloom.app.domain.model.MathIntent.EquationSolve
                                 if (eqSolve != null && (eqSolve.targetVar == definedVar || eqSolve.lhs.references().any { it.name == definedVar })) {
+                                    val otherTicket = otherBlock.ticket
                                     otherBlock.recognizedLatex?.let { rawLatex ->
                                         try {
-                                            val retranspiled = parser.transpile(rawLatex, boundSymbols = allBound, solveTarget = eqSolve.targetVar)
+                                            val nextTarget = if (eqSolve.targetVar == definedVar) null else eqSolve.targetVar
+                                            val retranspiled = try {
+                                                parser.transpile(rawLatex, boundSymbols = allBound, solveTarget = nextTarget)
+                                            } catch (ambiguous: AmbiguousSolveVariableException) {
+                                                parser.transpile(rawLatex, boundSymbols = allBound, solveTarget = ambiguous.candidates.first())
+                                            }
+                                            var updatedOther = false
                                             mutableInkWorkspace.update { s ->
-                                                s.copy(blocks = s.blocks.map { b ->
-                                                    if (b.id == otherBlock.id) b.copy(intent = retranspiled.intent, status = BlockStatus.Dirty) else b
-                                                }, version = s.version + 1)
+                                                if (workspaceEpoch.get() != recEpoch || s.blocks.none { it.ticket == otherTicket }) {
+                                                    updatedOther = false
+                                                    s
+                                                } else {
+                                                    updatedOther = true
+                                                    s.copy(blocks = s.blocks.map { b ->
+                                                        if (b.ticket == otherTicket) {
+                                                            b.copy(
+                                                                intent = retranspiled.intent,
+                                                                solveTarget = (retranspiled.intent as? MathIntent.EquationSolve)?.targetVar,
+                                                                status = BlockStatus.Dirty
+                                                            )
+                                                        } else b
+                                                    }, version = s.version + 1)
+                                                }
                                             }
-                                            val liveOther = mutableInkWorkspace.value.blocks.firstOrNull { it.id == otherBlock.id }
-                                            if (liveOther != null) {
-                                                graph.upsert(otherBlock.id, retranspiled.intent, liveOther.transform)
+                                            if (updatedOther && workspaceEpoch.get() == recEpoch) {
+                                                val liveOther = mutableInkWorkspace.value.blocks.firstOrNull { it.ticket == otherTicket }
+                                                if (liveOther != null) {
+                                                    graph.upsert(otherBlock.id, retranspiled.intent, liveOther.transform)
+                                                }
                                             }
+                                        } catch (c: kotlinx.coroutines.CancellationException) {
+                                            throw c
                                         } catch (_: Exception) {}
                                     }
                                 }
@@ -672,6 +733,8 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                         }
 
                         scheduleAutoSave()
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
                     } catch (parseFailure: Exception) {
                         val msg = parseFailure.message ?: "Parse error"
                         mutableInkWorkspace.update { state ->
@@ -758,36 +821,45 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
                 var applied = false
                 var committedState = result.state
+                var undoBaseline = previousState
                 mutableInkWorkspace.update { liveState ->
+                    applied = false
                     if (workspaceEpoch.get() != startEpoch) {
                         liveState
                     } else if (liveState.version == previousState.version) {
                         applied = true
+                        undoBaseline = previousState
                         committedState = result.state
                         result.state
                     } else {
-                        result = reducer.erase(liveState, erasedStrokeIds)
-                        applied = result.state.version != liveState.version
-                        committedState = result.state
-                        result.state
+                        val retried = reducer.erase(liveState, erasedStrokeIds)
+                        result = retried
+                        applied = retried.state.version != liveState.version
+                        undoBaseline = liveState
+                        committedState = retried.state
+                        retried.state
                     }
                 }
                 if (!applied) return@withLock
-                historyManager.recordCommit(previousState)
+                historyManager.recordCommit(undoBaseline)
                 updateCanUndoRedo()
 
                 result.removedBlockIds.forEach { id ->
+                    if (workspaceEpoch.get() != startEpoch) return@withLock
                     coordinator.forget(id)
                     mutableRecognitionMessages.update { it - id }
                     graph.remove(id)
                 }
                 result.invalidatedBlockIds.forEach { id ->
+                    if (workspaceEpoch.get() != startEpoch) return@withLock
                     coordinator.forget(id)
                     mutableRecognitionMessages.update { it - id }
                     graph.remove(id)
                 }
+                if (workspaceEpoch.get() != startEpoch) return@withLock
                 val blocksById = committedState.blocks.associateBy { it.id }
                 result.dirtyBlockIds.forEach { id ->
+                    if (workspaceEpoch.get() != startEpoch) return@withLock
                     val block = blocksById[id] ?: return@forEach
                     coordinator.submit(block)
                 }
@@ -844,14 +916,20 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun clearWorkspace() {
-        workspaceEpoch.incrementAndGet()
+        val clearEpoch = workspaceEpoch.incrementAndGet()
         cancelAutoSave()
         cancelSliderJobs()
         val currentId = mutableCurrentPage.value?.id
         if (currentId != null) {
             viewModelScope.launch(Dispatchers.IO) {
                 pageMutex.withLock {
+                    if (workspaceEpoch.get() != clearEpoch) return@withLock
                     notebookRepo.savePage(currentId, InkWorkspaceState())
+                    val allPages = notebookRepo.listPages()
+                    mutablePages.value = allPages
+                    if (mutableCurrentPage.value?.id == currentId) {
+                        mutableCurrentPage.value = allPages.firstOrNull { it.id == currentId }
+                    }
                 }
             }
         }
@@ -889,20 +967,25 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             val populatedBlocks = mutableListOf<com.axioloom.app.domain.model.EquationBlock>()
 
             for (block in templateState.blocks) {
+                if (workspaceEpoch.get() != epoch) return@launch
                 val latex = block.recognizedLatex
                 if (latex != null) {
                     try {
                         val transpiled = parser.transpile(latex, boundSymbols = bound)
+                        graph.upsert(block.id, transpiled.intent)
+                        val gb = graph.state.value.blocks[block.id]
                         val updatedBlock = block.copy(
                             intent = transpiled.intent,
-                            status = com.axioloom.app.domain.model.BlockStatus.Ready
+                            result = gb?.result,
+                            status = gb?.status ?: com.axioloom.app.domain.model.BlockStatus.Ready
                         )
                         populatedBlocks += updatedBlock
-                        graph.upsert(updatedBlock.id, transpiled.intent)
                         transpiled.intent.let {
                             if (it is com.axioloom.app.domain.model.MathIntent.Assignment) bound += it.variableName
                             else if (it is com.axioloom.app.domain.model.MathIntent.FunctionDef) bound += it.funcName
                         }
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        throw c
                     } catch (e: Exception) {
                         populatedBlocks += block.copy(status = BlockStatus.Error(e.message ?: "Parse error"))
                     }
@@ -940,10 +1023,16 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                         return@withLock
                     }
                     val res = hmerEngine.reload()
+                    val customLoaded = hmerEngine.isCustomModelActive()
+                    if (!customLoaded) {
+                        externalModelManager.clearCustomModel()
+                        mutableInputError.value = "Imported ONNX model failed to load; reverted to bundled model"
+                    } else {
+                        mutableInputError.value = null
+                    }
                     isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
-                    mutableIsCustomModelActive.value = hmerEngine.isCustomModelActive()
+                    mutableIsCustomModelActive.value = customLoaded
                     mutableExternalModelStatus.value = externalModelManager.getStatus()
-                    mutableInputError.value = null
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
                 } catch (e: Exception) {
@@ -960,10 +1049,16 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 try {
                     externalModelManager.clearCustomModel()
                     val res = hmerEngine.reload()
+                    val customLoaded = hmerEngine.isCustomModelActive()
+                    if (!customLoaded) {
+                        externalModelManager.clearCustomModel()
+                        mutableInputError.value = "Imported ONNX model failed to load; reverted to bundled model"
+                    } else {
+                        mutableInputError.value = null
+                    }
                     isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
-                    mutableIsCustomModelActive.value = hmerEngine.isCustomModelActive()
+                    mutableIsCustomModelActive.value = customLoaded
                     mutableExternalModelStatus.value = externalModelManager.getStatus()
-                    mutableInputError.value = null
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c
                 } catch (e: Exception) {
@@ -1044,16 +1139,28 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             )
 
             coordinator.registerTicket(newBlock.ticket)
-            val current = mutableInkWorkspace.value
-            historyManager.recordCommit(current)
+            val prevSnapshot = mutableInkWorkspace.value
+            mutableInkWorkspace.update { current ->
+                current.copy(
+                    strokes = current.strokes + stroke,
+                    blocks = current.blocks + newBlock,
+                    version = current.version + 1
+                )
+            }
+            historyManager.recordCommit(prevSnapshot)
             updateCanUndoRedo()
-
-            mutableInkWorkspace.value = current.copy(
-                strokes = current.strokes + stroke,
-                blocks = current.blocks + newBlock,
-                version = current.version + 1
-            )
-            transpiled?.let { graph.upsert(newBlock.id, it.intent) }
+            if (transpiled != null) {
+                graph.upsert(newBlock.id, transpiled.intent)
+                val gb = graph.state.value.blocks[newBlock.id]
+                if (gb != null) {
+                    mutableInkWorkspace.update { s ->
+                        s.copy(
+                            blocks = s.blocks.map { if (it.id == newBlock.id) it.copy(result = gb.result, status = gb.status) else it },
+                            version = s.version + 1
+                        )
+                    }
+                }
+            }
             scheduleAutoSave()
         }
     }
@@ -1121,9 +1228,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun renameCurrentPage(newTitle: String) {
-        val currentId = mutableCurrentPage.value?.id ?: return
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
+                val currentId = mutableCurrentPage.value?.id ?: return@withLock
                 notebookRepo.renamePage(currentId, newTitle)
                 val allPages = notebookRepo.listPages()
                 mutablePages.value = allPages
@@ -1135,12 +1242,12 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun deleteCurrentPage() {
-        val currentId = mutableCurrentPage.value?.id ?: return
         workspaceEpoch.incrementAndGet()
         cancelAutoSave()
         cancelSliderJobs()
         viewModelScope.launch(Dispatchers.IO) {
             pageMutex.withLock {
+                val currentId = mutableCurrentPage.value?.id ?: return@withLock
                 val success = notebookRepo.deletePage(currentId)
                 if (!success) return@withLock
                 val allPages = notebookRepo.listPages()
@@ -1222,12 +1329,14 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                 flushExecutor.submit { runCatching { notebookRepo.savePage(currentId, snapshot) } }.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
             } catch (_: Exception) {
             } finally {
-                flushExecutor.shutdown()
+                flushExecutor.shutdownNow()
             }
         }
         super.onCleared()
         coordinator.close()
-        hmerEngine.close()
-        cas.close()
+        Thread {
+            runCatching { hmerEngine.close() }
+            runCatching { cas.close() }
+        }.start()
     }
 }

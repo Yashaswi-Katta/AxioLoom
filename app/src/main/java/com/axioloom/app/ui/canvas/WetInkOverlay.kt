@@ -141,7 +141,7 @@ private class InkInputLayout(
     fun updateColors(ink: Int, hover: Int, eraser: Int) {
         if (inkColorInt != ink) {
             inkColorInt = ink
-            brush = buildBrush(ink)
+            buildBrush(ink)?.let { brush = it }
         }
         hoverColorInt = hover
         eraserColorInt = eraser
@@ -161,6 +161,8 @@ private class InkInputLayout(
         override fun onDown(event: MotionEvent): Boolean = true
         override fun onDoubleTap(event: MotionEvent): Boolean {
             val pointer = event.actionIndex.coerceIn(0, event.pointerCount - 1)
+            val toolType = event.getToolType(pointer)
+            if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) return false
             val screenPos = Offset(event.getX(pointer), event.getY(pointer))
             val worldPos = viewport.screenToWorld(screenPos)
             cancelActiveAndFallbackStrokes(event)
@@ -174,7 +176,8 @@ private class InkInputLayout(
             if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) return
             val pos = Offset(event.getX(pointer), event.getY(pointer))
             val down = downScreenPos
-            if (down != null && hypot((pos.x - down.x).toDouble(), (pos.y - down.y).toDouble()) > 24.0) {
+            val slopPx = 12f * context.resources.displayMetrics.density
+            if (down != null && hypot((pos.x - down.x).toDouble(), (pos.y - down.y).toDouble()) > slopPx) {
                 return
             }
             cancelActiveAndFallbackStrokes(event)
@@ -323,6 +326,8 @@ private class InkInputLayout(
             val worldPos = viewport.screenToWorld(screenPos)
             val radius = 24f / viewport.scale
             eraserScreenPos = screenPos
+            draggingBlockId = null
+            lastPanScreen = null
             cancelActiveAndFallbackStrokes(event)
             suppressCurrentGesture = true
             when (event.actionMasked) {
@@ -342,10 +347,14 @@ private class InkInputLayout(
             eraserScreenPos = null
             invalidate()
         }
+        val isUpOrCancel = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             downScreenPos = Offset(event.x, event.y)
-        } else if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        } else if (isUpOrCancel) {
             downScreenPos = null
+        }
+        if (toolMode != CanvasToolMode.DRAW && isUpOrCancel) {
+            suppressCurrentGesture = false
         }
         // Mode 1: Pan / Select Tool
         if (toolMode == CanvasToolMode.PAN_SELECT) {
@@ -437,6 +446,15 @@ private class InkInputLayout(
         val nativeView = inkView
         val nativeBrush = brush
         if (!isNativeInkAvailable || nativeView == null || nativeBrush == null) {
+            if (suppressCurrentGesture) {
+                if (isUpOrCancel) {
+                    suppressCurrentGesture = false
+                    fallbackPoints.clear()
+                    fallbackPath.reset()
+                    invalidate()
+                }
+                return true
+            }
             val worldPos = viewport.screenToWorld(Offset(event.x, event.y))
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -448,27 +466,27 @@ private class InkInputLayout(
                     invalidate()
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val lastElapsed = fallbackPoints.lastOrNull()?.elapsedTimeMillis ?: 0L
+                    if (fallbackPoints.isEmpty()) return true
+                    val lastElapsed = fallbackPoints.last().elapsedTimeMillis
                     val elapsed = (SystemClock.elapsedRealtime() - fallbackStrokeStartTime).coerceAtLeast(lastElapsed)
                     fallbackPoints.add(InkPoint(worldPos.x, worldPos.y, elapsed))
                     fallbackPath.lineTo(worldPos.x, worldPos.y)
                     invalidate()
                 }
                 MotionEvent.ACTION_UP -> {
-                    val lastElapsed = fallbackPoints.lastOrNull()?.elapsedTimeMillis ?: 0L
+                    if (fallbackPoints.isEmpty()) return true
+                    val lastElapsed = fallbackPoints.last().elapsedTimeMillis
                     val elapsed = (SystemClock.elapsedRealtime() - fallbackStrokeStartTime).coerceAtLeast(lastElapsed)
                     fallbackPoints.add(InkPoint(worldPos.x, worldPos.y, elapsed))
                     if (fallbackPoints.size == 1) {
                         val single = fallbackPoints[0]
                         fallbackPoints.add(InkPoint(single.x + 0.1f, single.y + 0.1f, single.elapsedTimeMillis + 1L))
                     }
-                    if (fallbackPoints.isNotEmpty()) {
-                        val stroke = TimedStroke.fromPoints(
-                            points = fallbackPoints.toList(),
-                            finishedAtMillis = SystemClock.elapsedRealtime()
-                        )
-                        onTimedStrokeFinished?.invoke(stroke)
-                    }
+                    val stroke = TimedStroke.fromPoints(
+                        points = fallbackPoints.toList(),
+                        finishedAtMillis = SystemClock.elapsedRealtime()
+                    )
+                    onTimedStrokeFinished?.invoke(stroke)
                     fallbackPoints.clear()
                     fallbackPath.reset()
                     invalidate()
@@ -639,6 +657,14 @@ private class InkInputLayout(
         previousFingerPositions.clear()
         previousFingerPositions.putAll(current)
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        inkView?.let { v ->
+            runCatching { v.removeFinishedStrokesListener(finishedListener) }
+        }
+        cancelActiveAndFallbackStrokes(null)
+        super.onDetachedFromWindow()
     }
 
     private fun isStylus(event: MotionEvent, index: Int): Boolean =

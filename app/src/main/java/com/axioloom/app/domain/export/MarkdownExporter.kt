@@ -70,14 +70,15 @@ object MarkdownExporter {
         sb.appendLine("---")
         sb.appendLine()
 
-        sb.appendLine("# $title")
+        val headingTitle = title.replace("\r", " ").replace("\n", " ").trim()
+        sb.appendLine("# $headingTitle")
         sb.appendLine()
 
         // 2. Symbol Table
         val definedSymbols = mutableListOf<Triple<String, String, String>>()
         for (block in sortedBlocks) {
             val intent = block.intent
-            val result = graph.blocks[block.id]?.result ?: block.result
+            val result = if (block.id in graph.blocks) graph.blocks[block.id]?.result else block.result
             val resStr = result?.expression?.let { com.axioloom.app.domain.model.SymjaCompiler.decode(it) } ?: "-"
             when (intent) {
                 is MathIntent.Assignment -> {
@@ -96,8 +97,8 @@ object MarkdownExporter {
             sb.appendLine("| Symbol | Definition | Evaluated Value |")
             sb.appendLine("| :--- | :--- | :--- |")
             for ((sym, defn, eval) in definedSymbols) {
-                val safeDef = defn.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
-                val safeEval = eval.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+                val safeDef = defn.replace("|", "\\|").replace("`", "'").replace("\n", " ").replace("\r", " ")
+                val safeEval = eval.replace("|", "\\|").replace("`", "'").replace("\n", " ").replace("\r", " ")
                 sb.appendLine("| `$sym` | `$safeDef` | `$safeEval` |")
             }
             sb.appendLine()
@@ -111,16 +112,16 @@ object MarkdownExporter {
             sb.appendLine("_No equations in workspace._")
         } else {
             for (block in sortedBlocks) {
-                val latex = block.recognizedLatex?.trim()
+                val latex = block.recognizedLatex?.trim()?.replace("$$", "\\$\\$")
                 if (latex.isNullOrBlank()) continue
-                val result = graph.blocks[block.id]?.result ?: block.result
+                val result = if (block.id in graph.blocks) graph.blocks[block.id]?.result else block.result
 
                 sb.appendLine("$$")
                 sb.appendLine(latex)
                 sb.appendLine("$$")
                 if (result != null) {
-                    val resultText = (if (result.latex.isNotBlank()) result.latex else com.axioloom.app.domain.model.SymjaCompiler.decode(result.expression))
-                        .replace("\r", " ").replace("\n", " ").trim()
+                    val rawRes = if (result.latex.isNotBlank()) result.latex else com.axioloom.app.domain.model.SymjaCompiler.decode(result.expression).replace("$", "\\$")
+                    val resultText = rawRes.replace("\r", " ").replace("\n", " ").trim()
                     if (resultText.isNotEmpty()) sb.appendLine("$\\implies $resultText$")
                 }
                 sb.appendLine()

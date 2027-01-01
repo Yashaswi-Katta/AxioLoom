@@ -24,9 +24,10 @@ class LatexToSymjaTranspiler {
             .replace(LIMITS_SPACE_REGEX, " ")
             .replace(PRIME_GROUP_REGEX) { "'".repeat(Regex("""\\prime""").findAll(it.groupValues[1]).count()) }
             .replace(PRIME_REGEX, "'")
+            .replace(TEX_QUAD_REGEX, " ")
             .replace(TEX_FORMATTING_REGEX, "")
-            .replace("\\{", "{")
-            .replace("\\}", "}")
+            .replace(ESCAPED_LBRACE_REGEX, "{")
+            .replace(ESCAPED_RBRACE_REGEX, "}")
             .replace("\\ast", " \\ast ")
             .replace("\\star", " \\ast ")
             .replace(PUNCTUATION_SPACING_REGEX, " ")
@@ -57,7 +58,12 @@ class LatexToSymjaTranspiler {
             .replace(DEG_REGEX) { "((${it.groupValues[1]}) * \\pi / 180)" }
             .replace(RAD_REGEX) { "(${it.groupValues[1]})" }
             .replace(MATHRM_D_REGEX, "d ")
-            .replace(FONT_WRAPPERS_REGEX) { "${it.groupValues[1]} " }
+            .replace(FONT_WRAPPERS_REGEX) { m ->
+                val inner = m.groupValues[1]
+                val nextIdx = m.range.last + 1
+                val nextChar = if (nextIdx < clean.length) clean[nextIdx] else null
+                if (nextChar != null && (nextChar.isLetter() || nextChar == '\\')) "$inner " else inner
+            }
             .replace(ILAPLACE_REGEX) { "\\ilaplace " }
             .replace(IZTRANS_REGEX) { "\\iztrans " }
             .replace(LAPLACE_REGEX) { "\\laplace " }
@@ -347,8 +353,8 @@ class LatexToSymjaTranspiler {
                         Kind.LT, Kind.LE, Kind.GT, Kind.GE, Kind.EQEQ, Kind.NEQ -> 5
                         Kind.PLUS, Kind.MINUS -> 10
                         Kind.STAR, Kind.CROSS, Kind.SLASH -> 20
-                        Kind.CONV -> 21
-                        Kind.PARALLEL -> 22
+                        Kind.CONV -> 16
+                        Kind.PARALLEL -> 15
                         Kind.ANGLE -> 25
                         Kind.POWER -> 40
                         else -> if (implicit) 20 else -1
@@ -370,13 +376,13 @@ class LatexToSymjaTranspiler {
                     }
                     if (next == Kind.CONV) {
                         take()
-                        val right = expression(22)
+                        val right = expression(17)
                         left = MathExpr.DiscreteConvolution(left, right)
                         continue
                     }
                     if (next == Kind.PARALLEL) {
                         take()
-                        val right = expression(23)
+                        val right = expression(16)
                         left = MathExpr.Binary(MathExpr.Op.PARALLEL, left, right)
                         continue
                     }
@@ -414,7 +420,8 @@ class LatexToSymjaTranspiler {
                             val indep = if (accept(Kind.LP)) {
                                 val arg = expression()
                                 need(Kind.RP)
-                                if (arg is MathExpr.Symbol) arg.name else defaultIndep
+                                expect(arg is MathExpr.Symbol, "Derivative argument must be a variable name")
+                                (arg as MathExpr.Symbol).name
                             } else defaultIndep
                             MathExpr.Derivative(MathExpr.Symbol(name), indep, primes)
                         }
@@ -600,7 +607,7 @@ class LatexToSymjaTranspiler {
             }
             return lower to upper
         }
-        fun body(): MathExpr = if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(21)
+        fun body(): MathExpr = if (peek()?.kind == Kind.LP || peek()?.kind == Kind.LB) prefix() else expression(15)
         fun parseTaylorSeries(): MathExpr {
             if (!accept(Kind.LP)) return MathExpr.TaylorSeries(expression(21), "x", MathExpr.Number("0"), 5)
             val args = arguments(Kind.RP)
@@ -726,11 +733,16 @@ class LatexToSymjaTranspiler {
                 else MathExpr.Binary(MathExpr.Op.MULTIPLY, args[1], args[0])
             }
             "fourier" -> {
-                val arg = if (peek()?.kind in setOf(Kind.LP, Kind.LB)) {
+                if (peek()?.kind in setOf(Kind.LP, Kind.LB)) {
                     val closing = if (take().kind == Kind.LB) Kind.RB else Kind.RP
-                    arguments(closing).first()
-                } else expression(21)
-                MathExpr.Call("FourierTransform", listOf(arg, MathExpr.Symbol("t"), MathExpr.Symbol("w")))
+                    val args = arguments(closing)
+                    expect(args.isNotEmpty(), "fourier requires at least 1 argument")
+                    val tVar = if (args.size >= 2) args[1] else MathExpr.Symbol("t")
+                    val wVar = if (args.size >= 3) args[2] else MathExpr.Symbol("w")
+                    MathExpr.Call("FourierTransform", listOf(args.first(), tVar, wVar))
+                } else {
+                    MathExpr.Call("FourierTransform", listOf(expression(15), MathExpr.Symbol("t"), MathExpr.Symbol("w")))
+                }
             }
             "lim" -> {
                 need(Kind.UNDER)
@@ -926,9 +938,11 @@ class LatexToSymjaTranspiler {
                     val cond = if (r.size > 1) r[1] else MathExpr.Otherwise
                     if (cond is MathExpr.Otherwise) {
                         defaultVal = v
+                    } else {
+                        branches.add(MathExpr.PiecewiseBranch(v, cond))
                     }
-                    branches.add(MathExpr.PiecewiseBranch(v, cond))
                 }
+                if (branches.isEmpty()) return defaultVal
                 return MathExpr.Piecewise(branches, defaultVal)
             }
             val matrix = MathExpr.Matrix(rows)
@@ -942,7 +956,10 @@ class LatexToSymjaTranspiler {
         val PRIME_GROUP_REGEX = Regex("""\^\s*\{\s*((?:\\prime\s*)+)\}""")
         val PRIME_REGEX = Regex("""(?:\^\s*)?\\prime\b""")
         val BACKSLASH_SPACE_REGEX = Regex("""(?<!\\)\\ """)
-        val TEX_FORMATTING_REGEX = Regex("""\\(?:left|right|quad|qquad)(?![A-Za-z])""")
+        val TEX_QUAD_REGEX = Regex("""(?<!\\)\\q?quad(?![A-Za-z])""")
+        val TEX_FORMATTING_REGEX = Regex("""(?<!\\)\\(?:left|right)(?![A-Za-z])""")
+        val ESCAPED_LBRACE_REGEX = Regex("""(?<!\\)\\\{""")
+        val ESCAPED_RBRACE_REGEX = Regex("""(?<!\\)\\\}""")
         val PUNCTUATION_SPACING_REGEX = Regex("""(?<!\\)\\[,;:!]""")
         val LE_REGEX = Regex("""\\(?:le|leq)(?![a-zA-Z])""")
         val GE_REGEX = Regex("""\\(?:ge|geq)(?![a-zA-Z])""")

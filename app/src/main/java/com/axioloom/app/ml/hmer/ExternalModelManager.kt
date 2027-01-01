@@ -22,7 +22,11 @@ data class ExternalModelStatus(
  */
 class ExternalModelManager(private val context: Context) {
 
-    private val lock = Any()
+    companion object {
+        private val fileLock = Any()
+    }
+
+    private val lock = fileLock
     private val customDir = File(context.filesDir, "custom_hmer").apply { mkdirs() }
     val customModelFile = File(customDir, "custom_hmer.onnx")
     val customEncoderFile = File(customDir, "custom_encoder.onnx")
@@ -71,8 +75,8 @@ class ExternalModelManager(private val context: Context) {
             val tempVocab = File(stagingDir, "vocab.txt")
 
             try {
-                tempModel.outputStream().use { out -> modelInput.copyTo(out) }
-                tempVocab.outputStream().use { out -> vocabInput.copyTo(out) }
+                java.io.FileOutputStream(tempModel).use { out -> modelInput.copyTo(out); out.flush(); runCatching { out.fd.sync() } }
+                java.io.FileOutputStream(tempVocab).use { out -> vocabInput.copyTo(out); out.flush(); runCatching { out.fd.sync() } }
 
                 require(tempModel.length() > 1024) { "Custom ONNX model file is suspiciously small or empty" }
                 val parsedVocab = HmerVocabulary.fromLines(tempVocab.readLines())
@@ -122,9 +126,9 @@ class ExternalModelManager(private val context: Context) {
             val tempVocab = File(stagingDir, "vocab.txt")
 
             try {
-                tempEnc.outputStream().use { out -> encoderInput.copyTo(out) }
-                tempDec.outputStream().use { out -> decoderInput.copyTo(out) }
-                tempVocab.outputStream().use { out -> vocabInput.copyTo(out) }
+                java.io.FileOutputStream(tempEnc).use { out -> encoderInput.copyTo(out); out.flush(); runCatching { out.fd.sync() } }
+                java.io.FileOutputStream(tempDec).use { out -> decoderInput.copyTo(out); out.flush(); runCatching { out.fd.sync() } }
+                java.io.FileOutputStream(tempVocab).use { out -> vocabInput.copyTo(out); out.flush(); runCatching { out.fd.sync() } }
 
                 require(tempEnc.length() > 1024 && tempDec.length() > 1024) { "Encoder/Decoder ONNX files are suspiciously small" }
                 val parsedVocab = HmerVocabulary.fromLines(tempVocab.readLines())

@@ -113,7 +113,7 @@ val LightUmbraPalette = UmbraPalette(
     gridDot = Color(0xFFC9C4B8),
     gridCrosshair = Color(0xFF837F75),
     inkPrimary = Color(0xFF161719),
-    inkSecondary = Color(0xFF9C5E10)
+    inkSecondary = Color(0xFF8E540B)
 )
 
 /** Static dark defaults for non-composable callers and backwards compatibility. */
@@ -186,16 +186,28 @@ object UmbraMotion {
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            val scale = Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            )
-            scale <= 0f
-        }.getOrDefault(false)
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    fun readScale(): Boolean = runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) <= 0f
+    }.getOrDefault(false)
+
+    val reduced = androidx.compose.runtime.remember(context) {
+        androidx.compose.runtime.mutableStateOf(readScale())
     }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                reduced.value = readScale()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return reduced.value
 }
 
 /** Bimodal Umbra typography helpers: grotesque sans for UI, tracked tabular mono for metadata. */
@@ -330,6 +342,7 @@ private fun toColorScheme(p: UmbraPalette, dark: Boolean) = if (dark) {
         onSurface = p.textPrimary,
         surfaceVariant = p.bgElevated,
         onSurfaceVariant = p.textSecondary,
+        surfaceContainer = p.bgElevated,
         error = p.accentDanger,
         onError = p.textPrimary,
         outline = p.borderSubtle,
@@ -347,6 +360,7 @@ private fun toColorScheme(p: UmbraPalette, dark: Boolean) = if (dark) {
         onSurface = p.textPrimary,
         surfaceVariant = p.bgElevated,
         onSurfaceVariant = p.textSecondary,
+        surfaceContainer = p.bgElevated,
         error = p.accentDanger,
         onError = p.bgElevated,
         outline = p.borderSubtle,

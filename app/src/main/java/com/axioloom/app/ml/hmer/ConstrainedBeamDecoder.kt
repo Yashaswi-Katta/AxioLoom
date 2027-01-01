@@ -170,7 +170,11 @@ class ConstrainedBeamDecoder(
 
         val prevToken = hyp.tokens.lastOrNull()
         val prevWasUnbracedOp = prevToken != null && prevToken in nonGroupPredecessors
-        if (prevWasUnbracedOp && tokenId != openBraceId && newPendingGroups > 0) {
+        val closesUnbracedPending = (tokenId != openBraceId && tokenId != closeBraceId &&
+            tokenText !in setOf("\\frac", "\\dfrac", "\\tfrac", "\\sqrt", "_", "^") &&
+            newPendingGroups > 0 &&
+            (prevWasUnbracedOp || (newInsideFraction && newBraceDepth == newFractionBaseDepth && newFractionPart == 1)))
+        if (closesUnbracedPending) {
             newPendingGroups--
         }
 
@@ -185,6 +189,16 @@ class ConstrainedBeamDecoder(
             }
         } else if (tokenText in setOf("\\sqrt", "_", "^")) {
             newPendingGroups += 1
+        } else if (closesUnbracedPending && newInsideFraction && newBraceDepth == newFractionBaseDepth) {
+            if (newFractionPart == 0) {
+                newFractionPart = 1
+                if (tokenText == "d" || tokenText == "\\partial") newNumHasD = true
+            } else if (newFractionPart == 1) {
+                newInsideFraction = false
+                newFractionPart = 0
+                newFractionBaseDepth = -1
+                newNumHasD = false
+            }
         }
 
         if (tokenId == openBraceId) {
@@ -198,13 +212,20 @@ class ConstrainedBeamDecoder(
                 }
             }
         } else if (tokenId == closeBraceId) {
-            if (newInsideFraction && newBraceDepth == newFractionBaseDepth + 1 && newFractionPart == 2) {
+            val wasClosingDenom = newInsideFraction && newBraceDepth == newFractionBaseDepth + 1 && newFractionPart == 2
+            val wasClosingNum = newInsideFraction && newBraceDepth == newFractionBaseDepth + 1 && newFractionPart == 1
+            newBraceDepth = (newBraceDepth - 1).coerceAtLeast(0)
+            if (wasClosingDenom) {
+                newInsideFraction = false
+                newFractionPart = 0
+                newFractionBaseDepth = -1
+                newNumHasD = false
+            } else if (wasClosingNum && newPendingGroups == 0) {
                 newInsideFraction = false
                 newFractionPart = 0
                 newFractionBaseDepth = -1
                 newNumHasD = false
             }
-            newBraceDepth = (newBraceDepth - 1).coerceAtLeast(0)
         }
 
         if (newInsideFraction && newFractionPart == 1 && newBraceDepth == newFractionBaseDepth + 1 && (tokenText == "d" || tokenText == "\\partial")) {
@@ -246,6 +267,7 @@ class ConstrainedBeamDecoder(
         maxSequenceLength: Int,
         coveragePerBeam: List<FloatArray?> = emptyList()
     ): List<BeamHypothesis> {
+        require(logitsPerBeam.size == activeBeams.size) { "logitsPerBeam size must match activeBeams size" }
         val candidates = mutableListOf<BeamHypothesis>()
 
         for (bIndex in activeBeams.indices) {

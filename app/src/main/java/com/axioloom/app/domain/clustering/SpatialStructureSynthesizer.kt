@@ -81,7 +81,7 @@ class SpatialStructureSynthesizer(
 
         val first = points.first().offset
         val last = points.last().offset
-        val mid = points[points.size / 2].offset
+        val mid = points.minByOrNull { abs(it.offset.y - cBounds.center.y) }?.offset ?: points[points.size / 2].offset
 
         // 2. Left Bracket [ or ( (concave right, opening to the right)
         val endpointsOnRight = (first.x >= cBounds.left + 0.25f * w) && (last.x >= cBounds.left + 0.25f * w)
@@ -149,14 +149,15 @@ class SpatialStructureSynthesizer(
             }
             if (enclosesSameKind) continue
 
-            // Interior bounding box
-            val interiorLeft = left.bounds.right - 4f
-            val interiorRight = right.bounds.left + 4f
+            // Interior bounding box anchored at bracket center spine (avoids clipping cells under wide hooks)
+            val interiorLeft = left.bounds.center.x
+            val interiorRight = right.bounds.center.x
             val interiorTop = min(left.bounds.top, right.bounds.top) - 10f
             val interiorBottom = max(left.bounds.bottom, right.bounds.bottom) + 10f
 
-            // Find interior cells
+            // Find interior cells (excluding the bracket strokes themselves)
             val insideCells = cellClusters.filter { cell ->
+                if (left.stroke.id in cell.strokeIds || right.stroke.id in cell.strokeIds) return@filter false
                 val cx = (cell.bounds.left + cell.bounds.right) / 2f
                 val cy = (cell.bounds.top + cell.bounds.bottom) / 2f
                 cx in interiorLeft..interiorRight && cy in interiorTop..interiorBottom
@@ -240,9 +241,21 @@ class SpatialStructureSynthesizer(
         val eqBlocks = blocks.filter { block ->
             val latex = block.recognizedLatex?.trim() ?: return@filter false
             if (latex.contains("\\begin{cases}")) return@filter false
+            if (Regex("""<=|>=|!=|\\leq?\b|\\geq?\b|\\neq\b|\\approx\b|=\?""").containsMatchIn(latex)) return@filter false
             val normalized = latex.removeSuffix("=").trim()
-            val eqCount = normalized.count { it == '=' }
-            eqCount == 1 && !normalized.contains("==") && normalized.substringAfter("=").isNotBlank() && normalized.substringBefore("=").isNotBlank()
+            var braceDepth = 0
+            var topEqCount = 0
+            var topEqIdx = -1
+            for (idx in normalized.indices) {
+                when (normalized[idx]) {
+                    '{' -> braceDepth++
+                    '}' -> if (braceDepth > 0) braceDepth--
+                    '=' -> if (braceDepth == 0) { topEqCount++; topEqIdx = idx }
+                }
+            }
+            topEqCount == 1 && !normalized.contains("==") &&
+                normalized.substring(0, topEqIdx).isNotBlank() &&
+                normalized.substring(topEqIdx + 1).isNotBlank()
         }.sortedBy { it.bounds.top }
 
         if (eqBlocks.size < 2) return null

@@ -46,17 +46,32 @@ class NotebookRepository(private val context: Context) {
 
     private fun ensureInitialized() {
         if (!indexFile.exists() || indexFile.length() == 0L) {
+            val existingPages = notebooksDir.listFiles()?.mapNotNull { f ->
+                val match = Regex("""^page_([0-9a-fA-F\-]+)\.json$""").matchEntire(f.name) ?: return@mapNotNull null
+                val uid = runCatching { UUID.fromString(match.groupValues[1]) }.getOrNull() ?: return@mapNotNull null
+                NotebookPageMeta(uid, "Recovered Page", f.lastModified(), 0)
+            }.orEmpty().sortedByDescending { it.updatedAtMillis }
+            if (existingPages.isNotEmpty()) {
+                writeIndex(existingPages, activeId = existingPages.first().id)
+                return
+            }
+
             val initialId = UUID.randomUUID()
             val initialTitle = "Main Notebook"
             val now = System.currentTimeMillis()
 
             if (legacyFile.exists() && legacyFile.length() > 0L) {
-                // Migrate legacy workspace atomically to default page and mark migrated
                 val targetFile = getPageFile(initialId)
                 val tmp = getTmpFile(initialId)
                 runCatching {
-                    legacyFile.copyTo(tmp, overwrite = true)
-                    if (!tmp.renameTo(targetFile)) tmp.copyTo(targetFile, overwrite = true)
+                    java.io.FileInputStream(legacyFile).use { input ->
+                        java.io.FileOutputStream(tmp).use { out ->
+                            input.copyTo(out)
+                            out.flush()
+                            out.fd.sync()
+                        }
+                    }
+                    check(tmp.renameTo(targetFile)) { "Failed to move migrated legacy page" }
                     legacyFile.renameTo(File(context.filesDir, "workspace_v1.json.migrated"))
                 }
                 if (tmp.exists()) tmp.delete()
@@ -206,7 +221,7 @@ class NotebookRepository(private val context: Context) {
                 out.fd.sync()
             }
             if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
+                throw java.io.IOException("Failed to atomically replace ${file.name}")
             }
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -243,14 +258,20 @@ class NotebookRepository(private val context: Context) {
                 val strokeObj = strokesArray.getJSONObject(i)
                 val strokeId = UUID.fromString(strokeObj.getString("id"))
                 val finishedAt = strokeObj.getLong("finishedAtMillis")
-                val brushSize = strokeObj.optDouble("brushSize", 3.5).toFloat()
+                val rawBrush = strokeObj.optDouble("brushSize", 3.5).toFloat()
+                val brushSize = if (rawBrush.isFinite() && rawBrush >= 0f) rawBrush else 3.5f
                 val brushColor = strokeObj.optInt("brushColor", Color.WHITE)
 
                 val pointsArray = strokeObj.getJSONArray("points")
                 val points = ArrayList<InkPoint>(pointsArray.length())
                 for (j in 0 until pointsArray.length()) {
                     val p = pointsArray.getJSONObject(j)
-                    points += InkPoint(p.getDouble("x").toFloat(), p.getDouble("y").toFloat(), p.getLong("t"))
+                    val px = p.getDouble("x").toFloat()
+                    val py = p.getDouble("y").toFloat()
+                    val pt = p.getLong("t")
+                    if (px.isFinite() && py.isFinite()) {
+                        points += InkPoint(px, py, pt)
+                    }
                 }
                 if (points.isEmpty()) continue
 
@@ -326,11 +347,10 @@ class NotebookRepository(private val context: Context) {
                     }
                 }
 
-                val anchorPoint = if (blockObj.has("resultAnchorX") && blockObj.has("resultAnchorY")) {
-                    androidx.compose.ui.geometry.Offset(
-                        blockObj.getDouble("resultAnchorX").toFloat(),
-                        blockObj.getDouble("resultAnchorY").toFloat()
-                    )
+                val anchorPoint = if (!blockObj.isNull("resultAnchorX") && !blockObj.isNull("resultAnchorY")) {
+                    val ax = blockObj.getDouble("resultAnchorX").toFloat()
+                    val ay = blockObj.getDouble("resultAnchorY").toFloat()
+                    if (ax.isFinite() && ay.isFinite()) androidx.compose.ui.geometry.Offset(ax, ay) else null
                 } else null
 
                 val savedError = if (!blockObj.isNull("errorMessage")) blockObj.getString("errorMessage") else null
@@ -388,6 +408,8 @@ class NotebookRepository(private val context: Context) {
                 blocks = reconstructedBlocks,
                 version = version
             )
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (_: Exception) {
             null
         }
@@ -454,9 +476,13 @@ class NotebookRepository(private val context: Context) {
 
         val tmp = File(notebooksDir, "notebooks_index.json.tmp")
         try {
-            tmp.writeText(root.toString(), Charsets.UTF_8)
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(root.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
             if (!tmp.renameTo(indexFile)) {
-                tmp.copyTo(indexFile, overwrite = true)
+                throw java.io.IOException("Failed to atomically replace ${indexFile.name}")
             }
         } finally {
             if (tmp.exists()) tmp.delete()

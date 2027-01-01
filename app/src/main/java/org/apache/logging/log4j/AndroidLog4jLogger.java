@@ -42,7 +42,12 @@ class AndroidLog4jLogger implements Logger {
         int nextPlaceholder;
         while ((nextPlaceholder = message.indexOf("{}", prevIdx)) != -1 && paramIdx < params.length) {
             sb.append(message, prevIdx, nextPlaceholder);
-            sb.append(params[paramIdx++]);
+            Object val = params[paramIdx++];
+            try {
+                sb.append(val);
+            } catch (Throwable t) {
+                sb.append("<format error>");
+            }
             prevIdx = nextPlaceholder + 2;
         }
         sb.append(message.substring(prevIdx));
@@ -53,14 +58,18 @@ class AndroidLog4jLogger implements Logger {
         if (paramSuppliers == null || paramSuppliers.length == 0) return message;
         Object[] args = new Object[paramSuppliers.length];
         for (int i = 0; i < paramSuppliers.length; i++) {
-            args[i] = paramSuppliers[i] != null ? paramSuppliers[i].get() : null;
+            try {
+                args[i] = paramSuppliers[i] != null ? paramSuppliers[i].get() : null;
+            } catch (Throwable t) {
+                args[i] = "<supplier error>";
+            }
         }
         return format(message, args);
     }
 
     private void logFormatted(int priority, String message, Object... params) {
+        if (priority < 0) return;
         if (priority == Log.VERBOSE && !isTraceEnabled()) return;
-        if (priority == Log.ASSERT + 1) return; // OFF
         Throwable t = null;
         Object[] formatParams = params;
         if (params != null && params.length > 0 && params[params.length - 1] instanceof Throwable) {

@@ -13,35 +13,46 @@ object EngineeringConstants {
      */
     fun expandSiSuffixes(latex: String): String {
         var clean = latex
+        val guard = """(?<![0-9a-zA-Z_\^\.])(?<![eE]\+)(?<![eE]-)(?<!_\{)(?<!\^\{)"""
         // 1. Expand compound wrapped prefix+unit tokens first (e.g., 10\text{kHz}, 100\text{nF}, 4.7\text{k}\Omega)
         val unitGroup = """(?:Hz|hz|F|H|s|sec|V|v|A|a|W|w|m|Ohm|ohm|\\Omega)"""
-        clean = clean.replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
-            .replace(Regex("""([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
+        clean = clean.replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*$unitGroup\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
+
+        // 1b. Expand bare prefix+unit tokens (e.g., 4.7k\Omega, 10kHz, 100nF, 2.4GHz, 5mV)
+        val bareUnit = """(?:Hz|hz|F|H|V|A|W|Ohm|ohm|\\Omega)(?![a-zA-Z])"""
+        clean = clean.replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)G$bareUnit""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)M$bareUnit""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)k$bareUnit""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)m$bareUnit""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)u$bareUnit""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)n$bareUnit""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)p$bareUnit""")) { "(${it.groupValues[1]} * 10^-12)" }
 
         // 2. Expand \mu BEFORE stripping \text{m} / units
-        clean = clean.replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\mu\b""")) { "(${it.groupValues[1]} * 10^-6)" }
+        clean = clean.replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\mu\b""")) { "(${it.groupValues[1]} * 10^-6)" }
 
         // 3. Expand \text{...} or \mathrm{...} wrapped prefixes
-        clean = clean.replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-])([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
-            // 4. Bare SI characters immediately adjacent to standalone numbers (avoiding e-3m, x^2m, 2k\pi, x_{2k})
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)G(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^9)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)M(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^6)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)k(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^3)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)m(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-3)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)u(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-6)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)n(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-9)" }
-            .replace(Regex("""(?<![0-9a-zA-Z_\^eE+\-{\.])([0-9]+(?:\.[0-9]+)?)p(?![a-zA-Z0-9_\(\^\\!}])""")) { "(${it.groupValues[1]} * 10^-12)" }
+        clean = clean.replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*G\s*\}""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*M\s*\}""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*k\s*\}""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*m\s*\}""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*u\s*\}""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*n\s*\}""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)\s*\\(?:text|mathrm)\s*\{\s*p\s*\}""")) { "(${it.groupValues[1]} * 10^-12)" }
+            // 4. Bare SI characters immediately adjacent to standalone numbers (preserving -10k, 10k-5k, \frac{10k}{2}, avoiding e-3m, x^2m, 2k\pi, x_{2k})
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)G(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)M(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)k(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)m(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^-3)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)u(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^-6)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)n(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^-9)" }
+            .replace(Regex("""$guard([0-9]+(?:\.[0-9]+)?)p(?![a-zA-Z0-9_\(\^\\!])""")) { "(${it.groupValues[1]} * 10^-12)" }
 
         // 5. Strip trailing unit tokens only when preceded by a number or expanded multiplier closing ')'
         clean = clean.replace(Regex("""(?<=[0-9\)])\s*\\(?:text|mathrm)\s*\{\s*(?:Hz|hz|F|H|s|sec|V|v|A|a|W|w|m|Ohm|ohm|\\Omega)\s*\}"""), "")

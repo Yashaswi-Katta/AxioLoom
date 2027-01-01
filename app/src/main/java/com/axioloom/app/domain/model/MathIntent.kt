@@ -145,9 +145,12 @@ fun MathExpr.references(bound: Set<String> = emptySet()): Set<SymbolKey> = when 
         }
         "fourier", "FourierTransform" -> {
             val tArg = arguments.getOrNull(1) as? MathExpr.Symbol
+            val wArg = arguments.getOrNull(2) as? MathExpr.Symbol
             val tVar = tArg?.name ?: "t"
             val bodyRefs = arguments.firstOrNull()?.references(bound + tVar) ?: emptySet()
-            val extraRefs = arguments.drop(2).flatMap { it.references(bound) }.toSet()
+            val extraRefs = arguments.drop(2)
+                .filterIndexed { idx, _ -> !(idx == 0 && wArg != null) }
+                .flatMap { it.references(bound) }.toSet()
             bodyRefs + extraRefs
         }
         "mean", "stdev", "linreg", "polyreg" -> arguments.flatMap { it.references(bound) }.toSet()
@@ -160,10 +163,10 @@ fun MathExpr.references(bound: Set<String> = emptySet()): Set<SymbolKey> = when 
     is MathExpr.Limit -> body.references(bound + variable) + toward.references(bound)
     is MathExpr.Matrix -> rows.flatten().flatMap { it.references(bound) }.toSet()
     is MathExpr.Phasor -> magnitude.references(bound) + angleDegrees.references(bound)
-    is MathExpr.LaplaceTransform -> expr.references(bound + timeVar + freqVar)
-    is MathExpr.InverseLaplaceTransform -> expr.references(bound + freqVar + timeVar)
-    is MathExpr.ZTransform -> expr.references(bound + discreteVar + zVar)
-    is MathExpr.InverseZTransform -> expr.references(bound + zVar + discreteVar)
+    is MathExpr.LaplaceTransform -> expr.references(bound + timeVar)
+    is MathExpr.InverseLaplaceTransform -> expr.references(bound + freqVar)
+    is MathExpr.ZTransform -> expr.references(bound + discreteVar)
+    is MathExpr.InverseZTransform -> expr.references(bound + zVar)
     is MathExpr.Gradient -> scalarField.references(bound + coords)
     is MathExpr.Divergence -> vectorField.references(bound + coords)
     is MathExpr.Curl -> vectorField.references(bound + coords)
@@ -241,10 +244,11 @@ object SymjaCompiler {
 
     private val RESERVED_SYMJA_NAMES = setOf("E", "I", "Pi", "Gamma", "N", "D", "C")
     private val SCI_NOTATION_REGEX = Regex("[eE]([+-]?[0-9]+)")
-    private val DECODE_REGEX = Regex("ink(?:sub|fun)([0-9a-fz]+)q?")
+    private val DECODE_REGEX = Regex("ink(?:sub|fun)([0-9a-fz]+)q")
 
     private fun needsEncoding(name: String): Boolean =
-        '_' in name || name in RESERVED_SYMJA_NAMES || name.startsWith("inksub") || name.startsWith("inkfun")
+        '_' in name || name in RESERVED_SYMJA_NAMES || name.startsWith("inksub") || name.startsWith("inkfun") ||
+            name in setOf("inkn", "inkk", "inklen", "inkm")
 
     fun encode(name: String): String {
         if (!needsEncoding(name)) return name
@@ -302,8 +306,9 @@ object SymjaCompiler {
             }
             is MathExpr.Unary -> isMatrix(expr.value, locals, visited)
             is MathExpr.Binary -> when (expr.op) {
-                MathExpr.Op.ADD, MathExpr.Op.SUBTRACT, MathExpr.Op.MULTIPLY, MathExpr.Op.POWER ->
+                MathExpr.Op.ADD, MathExpr.Op.SUBTRACT, MathExpr.Op.MULTIPLY ->
                     isMatrix(expr.left, locals, visited) || isMatrix(expr.right, locals, visited)
+                MathExpr.Op.POWER -> isMatrix(expr.left, locals, visited)
                 MathExpr.Op.DIVIDE -> isMatrix(expr.left, locals, visited) && !isMatrix(expr.right, locals, visited)
                 else -> false
             }
@@ -337,7 +342,11 @@ object SymjaCompiler {
                 if (isMatrix(left, locals) && isMatrix(right, locals)) "Dot($leftRendered,$rightRendered)"
                 else "($leftRendered*$rightRendered)"
             }
-            MathExpr.Op.PARALLEL -> "(($leftRendered*$rightRendered)/($leftRendered+$rightRendered))"
+            MathExpr.Op.PARALLEL -> {
+                val res = "(($leftRendered*$rightRendered)/($leftRendered+$rightRendered))"
+                require(res.length <= 65_536) { "Expression expansion limit exceeded" }
+                res
+            }
             else -> "($leftRendered${op.syntax}$rightRendered)"
         }
 
@@ -353,10 +362,15 @@ object SymjaCompiler {
             val encodedIndep = symbol(indepVar)
             return when (expr) {
                 is MathExpr.Derivative -> {
-                    if (expr.variable == indepVar && expr.body is MathExpr.Symbol && expr.body.name == depVar) {
+                    if (depVar !in locals && indepVar !in locals &&
+                        expr.variable == indepVar && expr.body is MathExpr.Symbol && expr.body.name == depVar
+                    ) {
                         if (expr.order == 1) "D($depCall,$encodedIndep)" else "D($depCall,{$encodedIndep,${expr.order}})"
                     } else {
-                        render(expr, locals + (depVar to depCall), depth + 1)
+                        val fallbackLocals = locals +
+                            (if (indepVar in locals) emptyMap() else mapOf(indepVar to encodedIndep)) +
+                            (if (depVar in locals) emptyMap() else mapOf(depVar to depCall))
+                        render(expr, fallbackLocals, depth + 1)
                     }
                 }
                 is MathExpr.Symbol -> {
@@ -365,7 +379,7 @@ object SymjaCompiler {
                         expr.name == depVar -> depCall
                         expr.name == indepVar -> encodedIndep
                         bindings.values[expr.name] != null -> expand(SymbolKey(expr.name)) {
-                            renderOde(bindings.values.getValue(expr.name), depVar, indepVar, depCall, emptyMap(), depth + 1)
+                            render(bindings.values.getValue(expr.name), emptyMap(), depth + 1)
                         }
                         else -> symbol(expr.name)
                     }
@@ -393,16 +407,35 @@ object SymjaCompiler {
                         val definition = bindings.functions[expr.function]
                         if (definition != null && definition.params.size == renderedArgs.size) {
                             val inlinedLocals = definition.params.zip(renderedArgs).toMap()
-                            expand(SymbolKey(expr.function, SymbolKey.Kind.FUNCTION)) {
-                                renderOde(definition.body, depVar, indepVar, depCall, inlinedLocals, depth + 1)
+                            val res = expand(SymbolKey(expr.function, SymbolKey.Kind.FUNCTION)) {
+                                render(definition.body, inlinedLocals, depth + 1)
                             }
+                            require(res.length <= 65_536) { "Expression expansion limit exceeded" }
+                            res
                         } else {
-                            val sym = locals[expr.function] ?: function(expr.function)
-                            "$sym(${renderedArgs.joinToString(",")})"
+                            when (expr.function) {
+                                "Product" -> if (renderedArgs.size == 4 && expr.arguments[1] is MathExpr.Symbol) {
+                                    val v = symbol((expr.arguments[1] as MathExpr.Symbol).name)
+                                    val bodyRendered = renderOde(expr.arguments[0], depVar, indepVar, depCall, locals + ((expr.arguments[1] as MathExpr.Symbol).name to v), depth + 1)
+                                    "Product($bodyRendered,{$v,${renderedArgs[2]},${renderedArgs[3]}})"
+                                } else "Product(${renderedArgs.joinToString(",")})"
+                                "mean" -> "N(Mean(${renderedArgs.joinToString(",")}))"
+                                "stdev" -> "N(StandardDeviation(${renderedArgs.joinToString(",")}))"
+                                "linreg" -> "N(LinearModelFit(${renderedArgs.joinToString(",")}, x, x))"
+                                else -> {
+                                    val sym = function(expr.function)
+                                    "$sym(${renderedArgs.joinToString(",")})"
+                                }
+                            }
                         }
                     }
                 }
-                else -> render(expr, locals + (depVar to depCall), depth + 1)
+                else -> {
+                    val fallbackLocals = locals +
+                        (if (indepVar in locals) emptyMap() else mapOf(indepVar to encodedIndep)) +
+                        (if (depVar in locals) emptyMap() else mapOf(depVar to depCall))
+                    render(expr, fallbackLocals, depth + 1)
+                }
             }
         }
 
@@ -568,12 +601,14 @@ object SymjaCompiler {
                 is MathExpr.CircularConvolution -> {
                     val x = r(expr.left)
                     val h = r(expr.right)
-                    if (expr.length != null) {
+                    val out = if (expr.length != null) {
                         val nLen = r(expr.length)
-                        "Table(Sum(If(Mod(inkk-1, $nLen)+1 <= Length($x), ($x)[[Mod(inkk-1, $nLen)+1]], 0) * If(Mod(inkn-inkk, $nLen)+1 <= Length($h), ($h)[[Mod(inkn-inkk, $nLen)+1]], 0), {inkk, 1, $nLen}), {inkn, 1, $nLen})"
+                        "With({inklen=$nLen}, Table(Sum(Sum(($x)[[inkm]], {inkm, Mod(inkk-1, inklen)+1, Length($x), inklen}) * Sum(($h)[[inkm]], {inkm, Mod(inkn-inkk, inklen)+1, Length($h), inklen}), {inkk, 1, inklen}), {inkn, 1, inklen}))"
                     } else {
                         "With({inklen=Max(Length($x), Length($h))}, Table(Sum(If(Mod(inkk-1, inklen)+1 <= Length($x), ($x)[[Mod(inkk-1, inklen)+1]], 0) * If(Mod(inkn-inkk, inklen)+1 <= Length($h), ($h)[[Mod(inkn-inkk, inklen)+1]], 0), {inkk, 1, inklen}), {inkn, 1, inklen}))"
                     }
+                    require(out.length <= 65_536) { "Expression expansion limit exceeded" }
+                    out
                 }
                 is MathExpr.DiscreteFourierTransform -> {
                     val x = r(expr.expr)

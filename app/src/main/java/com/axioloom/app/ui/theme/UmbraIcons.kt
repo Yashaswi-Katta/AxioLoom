@@ -23,7 +23,7 @@ import androidx.compose.ui.unit.dp
 fun AxioLoomLogoIcon(
     modifier: Modifier = Modifier,
     size: Dp = 22.dp,
-    tint: Color = UmbraColors.AccentAmber
+    tint: Color = UmbraTheme.colors.accentAmber
 ) {
     Canvas(modifier = modifier.size(size)) {
         val strokeWidth = 1.6f * density
@@ -72,7 +72,7 @@ fun AxioLoomLogoIcon(
 fun InspectorIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -114,7 +114,7 @@ fun InspectorIcon(
 fun StepsIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -142,7 +142,7 @@ fun StepsIcon(
 fun PlotIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -166,7 +166,7 @@ fun PlotIcon(
 fun ControlIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -192,7 +192,7 @@ fun ControlIcon(
 fun CircuitIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -218,7 +218,7 @@ fun CircuitIcon(
 fun RfSmithIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -244,8 +244,9 @@ fun RfSmithIcon(
 fun KMapIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
+    val accent = UmbraTheme.colors.accentAmber
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
         val w = this.size.width
@@ -264,10 +265,10 @@ fun KMapIcon(
 
         // Logic grouping bubble in top cells
         val bubblePath = Path().apply {
-            moveTo(m + 4f, midY - 3f)
-            lineTo(right - 4f, midY - 3f)
+            moveTo(m + 2f * density, midY - 2f * density)
+            lineTo(right - 2f * density, midY - 2f * density)
         }
-        drawPath(bubblePath, UmbraColors.AccentAmber, style = Stroke(width = s * 1.4f, cap = StrokeCap.Round))
+        drawPath(bubblePath, accent, style = Stroke(width = s * 1.4f, cap = StrokeCap.Round))
     }
 }
 
@@ -275,7 +276,7 @@ fun KMapIcon(
 fun CodeIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -307,7 +308,7 @@ fun CodeIcon(
 fun EraserIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -339,7 +340,7 @@ fun EraserIcon(
 fun SchematicIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -367,7 +368,7 @@ fun SchematicIcon(
 fun ConstantsIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -394,7 +395,7 @@ fun ConstantsIcon(
 fun TemplatesIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -435,7 +436,7 @@ fun TemplatesIcon(
 fun Curve1DIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -459,7 +460,7 @@ fun Curve1DIcon(
 fun Surface3DIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.25f * density
@@ -491,7 +492,7 @@ fun Surface3DIcon(
 fun VectorFieldIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.25f * density
@@ -517,7 +518,7 @@ fun VectorFieldIcon(
 fun DspStemIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -544,7 +545,7 @@ fun DspStemIcon(
 fun OdeIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
@@ -566,8 +567,9 @@ fun OdeIcon(
 fun BodeIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
+    val accent = UmbraTheme.colors.accentAmber
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density
         val w = this.size.width
@@ -586,7 +588,7 @@ fun BodeIcon(
         drawPath(bodePath, tint, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
         // Cutoff frequency marker dot
-        drawCircle(UmbraColors.AccentAmber, radius = s * 1.1f, center = Offset(w * 0.44f, h * 0.34f))
+        drawCircle(accent, radius = s * 1.1f, center = Offset(w * 0.44f, h * 0.34f))
     }
 }
 
@@ -594,7 +596,7 @@ fun BodeIcon(
 fun RootLocusIcon(
     modifier: Modifier = Modifier,
     size: Dp = 16.dp,
-    tint: Color = UmbraColors.TextSecondary
+    tint: Color = UmbraTheme.colors.textSecondary
 ) {
     Canvas(modifier = modifier.size(size)) {
         val s = 1.35f * density

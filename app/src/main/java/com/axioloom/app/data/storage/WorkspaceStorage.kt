@@ -98,7 +98,7 @@ class WorkspaceStorage(private val context: Context) {
                 out.fd.sync()
             }
             if (!tmpFile.renameTo(workspaceFile)) {
-                tmpFile.copyTo(workspaceFile, overwrite = true)
+                throw java.io.IOException("Failed to atomically replace ${workspaceFile.name}")
             }
         } finally {
             if (tmpFile.exists()) {
@@ -127,14 +127,20 @@ class WorkspaceStorage(private val context: Context) {
                 val strokeObj = strokesArray.getJSONObject(i)
                 val id = UUID.fromString(strokeObj.getString("id"))
                 val finishedAt = strokeObj.getLong("finishedAtMillis")
-                val brushSize = strokeObj.optDouble("brushSize", 3.5).toFloat()
+                val rawBrush = strokeObj.optDouble("brushSize", 3.5).toFloat()
+                val brushSize = if (rawBrush.isFinite() && rawBrush >= 0f) rawBrush else 3.5f
                 val brushColor = strokeObj.optInt("brushColor", Color.WHITE)
 
                 val pointsArray = strokeObj.getJSONArray("points")
                 val points = ArrayList<InkPoint>(pointsArray.length())
                 for (j in 0 until pointsArray.length()) {
                     val p = pointsArray.getJSONObject(j)
-                    points += InkPoint(p.getDouble("x").toFloat(), p.getDouble("y").toFloat(), p.getLong("t"))
+                    val px = p.getDouble("x").toFloat()
+                    val py = p.getDouble("y").toFloat()
+                    val pt = p.getLong("t")
+                    if (px.isFinite() && py.isFinite()) {
+                        points += InkPoint(px, py, pt)
+                    }
                 }
                 if (points.isEmpty()) continue
 
@@ -209,11 +215,10 @@ class WorkspaceStorage(private val context: Context) {
                     }
                 }
 
-                val anchorPoint = if (blockObj.has("resultAnchorX") && blockObj.has("resultAnchorY")) {
-                    androidx.compose.ui.geometry.Offset(
-                        blockObj.getDouble("resultAnchorX").toFloat(),
-                        blockObj.getDouble("resultAnchorY").toFloat()
-                    )
+                val anchorPoint = if (!blockObj.isNull("resultAnchorX") && !blockObj.isNull("resultAnchorY")) {
+                    val ax = blockObj.getDouble("resultAnchorX").toFloat()
+                    val ay = blockObj.getDouble("resultAnchorY").toFloat()
+                    if (ax.isFinite() && ay.isFinite()) androidx.compose.ui.geometry.Offset(ax, ay) else null
                 } else null
 
                 var intent = null as com.axioloom.app.domain.model.MathIntent?
@@ -269,6 +274,8 @@ class WorkspaceStorage(private val context: Context) {
                 blocks = reconstructedBlocks,
                 version = version
             )
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (_: Exception) {
             null
         }

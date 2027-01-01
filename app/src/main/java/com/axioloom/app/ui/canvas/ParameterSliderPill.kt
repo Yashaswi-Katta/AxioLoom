@@ -82,13 +82,26 @@ fun ParameterSliderPill(
     var sliderValue by remember(variableName) {
         mutableFloatStateOf(safeInitial.coerceIn(rangeMin, rangeMax))
     }
+    var isDragging by remember(variableName) { mutableStateOf(false) }
     var isPlaying by remember(variableName) { mutableStateOf(false) }
     var hasModified by remember(variableName) { mutableStateOf(false) }
+
+    LaunchedEffect(initialValue) {
+        if (!isPlaying && !isDragging && initialValue.isFinite() && initialValue.toFloat().isFinite()) {
+            val target = initialValue.toFloat()
+            if (abs(target - sliderValue) > 1e-4f) {
+                if (target < rangeMin) rangeMin = target
+                if (target > rangeMax) rangeMax = target
+                sliderValue = target.coerceIn(rangeMin, rangeMax)
+            }
+        }
+    }
 
     DisposableEffect(variableName) {
         onDispose {
             if (hasModified) {
                 currentOnValueChangeFinished(sliderValue.toDouble())
+                hasModified = false
             }
         }
     }
@@ -96,20 +109,24 @@ fun ParameterSliderPill(
     LaunchedEffect(variableName, isPlaying, rangeMin, rangeMax) {
         if (!isPlaying) return@LaunchedEffect
         var forward = true
-        val speed = (rangeMax - rangeMin) / 120f
+        val speedDouble = (rangeMax.toDouble() - rangeMin.toDouble()) / 120.0
+        if (!speedDouble.isFinite() || speedDouble <= 0.0) {
+            isPlaying = false
+            return@LaunchedEffect
+        }
         while (isActive && isPlaying) {
-            val step = if (forward) speed else -speed
-            var next = sliderValue + step
-            if (next >= rangeMax) {
-                next = rangeMax
+            val step = if (forward) speedDouble else -speedDouble
+            var next = sliderValue.toDouble() + step
+            if (next >= rangeMax.toDouble()) {
+                next = rangeMax.toDouble()
                 forward = false
-            } else if (next <= rangeMin) {
-                next = rangeMin
+            } else if (next <= rangeMin.toDouble()) {
+                next = rangeMin.toDouble()
                 forward = true
             }
-            sliderValue = next
+            sliderValue = next.toFloat()
             hasModified = true
-            currentOnValueChange(next.toDouble())
+            currentOnValueChange(next)
             kotlinx.coroutines.delay(16L)
         }
     }
@@ -149,7 +166,8 @@ fun ParameterSliderPill(
                 contentDescription = if (isPlaying) "Pause $variableName animation" else "Animate $variableName",
                 onClick = {
                     isPlaying = !isPlaying
-                    if (!isPlaying) {
+                    if (!isPlaying && hasModified) {
+                        hasModified = false
                         currentOnValueChangeFinished(sliderValue.toDouble())
                     }
                 },
@@ -164,12 +182,15 @@ fun ParameterSliderPill(
             value = sliderValue.coerceIn(rangeMin, rangeMax),
             onValueChange = { newVal ->
                 if (isPlaying) isPlaying = false
+                isDragging = true
                 sliderValue = newVal
                 hasModified = true
                 currentOnValueChange(newVal.toDouble())
             },
             onValueChangeFinished = {
+                isDragging = false
                 if (hasModified) {
+                    hasModified = false
                     currentOnValueChangeFinished(sliderValue.toDouble())
                 }
             },
@@ -195,9 +216,13 @@ fun ParameterSliderPill(
             val applyRange = { lo: Float, hi: Float ->
                 rangeMin = lo
                 rangeMax = hi
-                sliderValue = sliderValue.coerceIn(lo, hi)
-                currentOnValueChange(sliderValue.toDouble())
-                currentOnValueChangeFinished(sliderValue.toDouble())
+                val clamped = sliderValue.coerceIn(lo, hi)
+                if (clamped != sliderValue) {
+                    sliderValue = clamped
+                    hasModified = false
+                    currentOnValueChange(clamped.toDouble())
+                    currentOnValueChangeFinished(clamped.toDouble())
+                }
             }
 
             UmbraChip(

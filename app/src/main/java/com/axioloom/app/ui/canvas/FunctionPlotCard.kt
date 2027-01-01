@@ -3,8 +3,10 @@ package com.axioloom.app.ui.canvas
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -85,7 +87,7 @@ fun FunctionPlotCard(
 
     var xMin by remember(functionDef.funcName) { mutableDoubleStateOf(-10.0) }
     var xMax by remember(functionDef.funcName) { mutableDoubleStateOf(10.0) }
-    var scrubParam by remember { mutableStateOf<Double?>(null) }
+    var scrubParam by remember(functionDef.funcName) { mutableStateOf<Double?>(null) }
 
     val parametricYDef = remember(functionDef, allFunctions, paramName) {
         if (functionDef.funcName.equals("x", ignoreCase = true)) {
@@ -139,7 +141,8 @@ fun FunctionPlotCard(
     val validY = cartesianPoints.mapNotNull { if (it.second.isFinite() && abs(it.second) < 1e150) it.second else null }
     val rawYMin = if (validY.isNotEmpty()) validY.minOrNull() ?: -10.0 else -10.0
     val rawYMax = if (validY.isNotEmpty()) validY.maxOrNull() ?: 10.0 else 10.0
-    val yPadding = if (rawYMax > rawYMin && (rawYMax - rawYMin).isFinite()) (rawYMax - rawYMin) * 0.12 else 2.0
+    val ySpan = rawYMax - rawYMin
+    val yPadding = if (ySpan.isFinite() && ySpan > 0.0) max(ySpan * 0.12, abs(rawYMax) * 1e-6) else max(2.0, abs(rawYMax) * 0.1)
     val yMin = rawYMin - yPadding
     val yMax = rawYMax + yPadding
 
@@ -162,11 +165,16 @@ fun FunctionPlotCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = "PLOT  /  ${coordMode.name}",
                     color = colors.textMuted,
-                    style = UmbraTextStyles.Taxonomy
+                    style = UmbraTextStyles.Taxonomy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${functionDef.funcName}($paramName)",
@@ -174,7 +182,9 @@ fun FunctionPlotCard(
                     style = UmbraTextStyles.SymbolicPrefix.copy(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
-                    )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -191,6 +201,7 @@ fun FunctionPlotCard(
                             val mid = (xMin + xMax) / 2.0
                             xMin = mid - span / 2.0
                             xMax = mid + span / 2.0
+                            scrubParam = scrubParam?.coerceIn(xMin, xMax)
                         }
                     ) { tint -> PlusIcon(size = 12.dp, tint = tint) }
                     UmbraIconButton(
@@ -201,6 +212,7 @@ fun FunctionPlotCard(
                             val mid = (xMin + xMax) / 2.0
                             xMin = mid - span / 2.0
                             xMax = mid + span / 2.0
+                            scrubParam = scrubParam?.coerceIn(xMin, xMax)
                         }
                     ) { tint -> MinusIcon(size = 12.dp, tint = tint) }
                     UmbraIconButton(
@@ -269,6 +281,7 @@ fun FunctionPlotCard(
                 Modifier
                     .fillMaxWidth()
                     .height(210.dp)
+                    .clip(wellShape)
                     .background(colors.bgRecessed, wellShape)
                     .border(1.dp, colors.borderHairline, wellShape)
                     .pointerInput(coordMode, xMin, xMax) {
@@ -279,8 +292,8 @@ fun FunctionPlotCard(
                         }
                     }
                     .pointerInput(coordMode, xMin, xMax) {
-                        detectDragGestures(
-                            onDrag = { change, _ ->
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, _ ->
                                 if (coordMode == PlotCoordinateMode.CARTESIAN && size.width > 0) {
                                     scrubParam = (xMin + (change.position.x / size.width.toFloat()) * (xMax - xMin)).coerceIn(xMin, xMax)
                                 }
@@ -320,18 +333,29 @@ fun FunctionPlotCard(
 
                             val path = Path()
                             var inSeg = false
+                            var prevY = 0.0
+                            val plotYSpan = yMax - yMin
                             for (pt in cartesianPoints) {
                                 val x = pt.first
                                 val y = pt.second
-                                if (y.isFinite() && y in (yMin - 1000.0)..(yMax + 1000.0)) {
+                                if (y.isFinite() && abs(y) < 1e150 && y in (yMin - plotYSpan * 10.0)..(yMax + plotYSpan * 10.0)) {
                                     val sx = worldX(x)
-                                    val sy = worldY(y).coerceIn(-50f, h + 50f)
-                                    if (!inSeg) {
-                                        path.moveTo(sx, sy)
+                                    val sy = worldY(y)
+                                    val jumpedAsymptote = inSeg && (y * prevY < 0.0) && abs(y - prevY) > plotYSpan * 2.0
+                                    if (!sx.isFinite() || !sy.isFinite() || jumpedAsymptote) {
+                                        if (sx.isFinite() && sy.isFinite()) {
+                                            path.moveTo(sx, sy.coerceIn(-50f, h + 50f))
+                                            inSeg = true
+                                        } else {
+                                            inSeg = false
+                                        }
+                                    } else if (!inSeg) {
+                                        path.moveTo(sx, sy.coerceIn(-50f, h + 50f))
                                         inSeg = true
                                     } else {
-                                        path.lineTo(sx, sy)
+                                        path.lineTo(sx, sy.coerceIn(-50f, h + 50f))
                                     }
+                                    prevY = y
                                 } else {
                                     inSeg = false
                                 }
@@ -384,10 +408,12 @@ fun FunctionPlotCard(
                             val path = Path()
                             var inSeg = false
                             for (pt in polarPoints) {
-                                if (pt.first.isFinite() && pt.second.isFinite()) {
+                                if (pt.first.isFinite() && pt.second.isFinite() && abs(pt.first) < 1e150 && abs(pt.second) < 1e150) {
                                     val sx = centerX + (pt.first * scale).toFloat()
                                     val sy = centerY - (pt.second * scale).toFloat()
-                                    if (!inSeg) { path.moveTo(sx, sy); inSeg = true } else path.lineTo(sx, sy)
+                                    if (sx.isFinite() && sy.isFinite()) {
+                                        if (!inSeg) { path.moveTo(sx, sy); inSeg = true } else path.lineTo(sx, sy)
+                                    } else inSeg = false
                                 } else inSeg = false
                             }
                             drawPath(path, color = colors.accentAmber, style = Stroke(width = 2.dp.toPx()))
@@ -401,28 +427,31 @@ fun FunctionPlotCard(
                                 val pXMax = validX.maxOrNull() ?: 5.0
                                 val pYMin = validYPar.minOrNull() ?: -5.0
                                 val pYMax = validYPar.maxOrNull() ?: 5.0
-                                val padX = max((pXMax - pXMin) * 0.1, 1.0)
-                                val padY = max((pYMax - pYMin) * 0.1, 1.0)
+                                val padX = max(max((pXMax - pXMin) * 0.1, 1.0), abs(pXMax) * 1e-6)
+                                val padY = max(max((pYMax - pYMin) * 0.1, 1.0), abs(pYMax) * 1e-6)
                                 val bXMin = pXMin - padX; val bXMax = pXMax + padX
                                 val bYMin = pYMin - padY; val bYMax = pYMax + padY
+                                if (bXMax <= bXMin || bYMax <= bYMin) return@Canvas
                                 fun mapX(x: Double) = ((x - bXMin) / (bXMax - bXMin) * w).toFloat()
                                 fun mapY(y: Double) = ((bYMax - y) / (bYMax - bYMin) * h).toFloat()
 
                                 if (0.0 in bXMin..bXMax) {
                                     val zx = mapX(0.0)
-                                    drawLine(colors.gridCrosshair, Offset(zx, 0f), Offset(zx, h), 1.25f)
+                                    if (zx.isFinite()) drawLine(colors.gridCrosshair, Offset(zx, 0f), Offset(zx, h), 1.25f)
                                 }
                                 if (0.0 in bYMin..bYMax) {
                                     val zy = mapY(0.0)
-                                    drawLine(colors.gridCrosshair, Offset(0f, zy), Offset(w, zy), 1.25f)
+                                    if (zy.isFinite()) drawLine(colors.gridCrosshair, Offset(0f, zy), Offset(w, zy), 1.25f)
                                 }
                                 val path = Path()
                                 var inSeg = false
                                 for (pt in parametricPoints) {
-                                    if (pt.first.isFinite() && pt.second.isFinite()) {
+                                    if (pt.first.isFinite() && pt.second.isFinite() && abs(pt.first) < 1e150 && abs(pt.second) < 1e150) {
                                         val sx = mapX(pt.first)
                                         val sy = mapY(pt.second)
-                                        if (!inSeg) { path.moveTo(sx, sy); inSeg = true } else path.lineTo(sx, sy)
+                                        if (sx.isFinite() && sy.isFinite()) {
+                                            if (!inSeg) { path.moveTo(sx, sy); inSeg = true } else path.lineTo(sx, sy)
+                                        } else inSeg = false
                                     } else inSeg = false
                                 }
                                 drawPath(path, color = colors.accentAmber, style = Stroke(width = 2.dp.toPx()))
@@ -430,7 +459,7 @@ fun FunctionPlotCard(
                         }
                     }
                 }
-                UmbraRegistrationBrackets(color = colors.gridCrosshair)
+                UmbraRegistrationBrackets(color = colors.gridCrosshair, modifier = Modifier.fillMaxSize())
             }
 
             // Tabular domain bounds footer

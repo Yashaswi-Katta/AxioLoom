@@ -32,8 +32,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -113,7 +113,7 @@ fun UmbraRegistrationBrackets(
     armLength: Dp = 8.dp,
     color: Color = UmbraTheme.colors.gridCrosshair
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
+    Canvas(modifier = modifier) {
         val s = 1.dp.toPx()
         val arm = armLength.toPx()
         val half = s / 2f
@@ -170,8 +170,8 @@ fun UmbraToolTab(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .width(IntrinsicSize.Max)
             .defaultMinSize(minWidth = 48.dp)
+            .width(IntrinsicSize.Max)
             .umbraPressScale(interactionSource)
             .then(
                 if (focused) Modifier.border(1.dp, colors.borderFocus, RoundedCornerShape(UmbraRadii.Xs))
@@ -303,7 +303,8 @@ fun UmbraTile(
                 color = textColor,
                 fontSize = 12.sp,
                 fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -376,7 +377,8 @@ fun UmbraChip(
             color = fg,
             style = if (mono) UmbraTextStyles.Readout.copy(fontSize = 11.sp) else MaterialTheme.typography.labelMedium,
             fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -446,7 +448,8 @@ fun UmbraActionButton(
             color = fg,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -483,6 +486,7 @@ fun UmbraIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(visualSize)
             .umbraPressScale(interactionSource, enabled = enabled)
             .background(bg, shape)
@@ -512,12 +516,13 @@ fun UmbraStatusPill(
     onClick: (() -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(UmbraRadii.Sm)
     val base = modifier
         .height(28.dp)
         .then(if (onClick != null) Modifier.umbraPressScale(interactionSource) else Modifier)
         .background(bgColor, shape)
-        .border(1.dp, borderColor, shape)
+        .border(1.dp, if (focused) UmbraTheme.colors.borderFocus else borderColor, shape)
         .then(
             if (onClick != null) Modifier.clickable(
                 interactionSource = interactionSource,

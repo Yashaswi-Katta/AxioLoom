@@ -301,7 +301,7 @@ class OnnxHmerEngine(
                     LoadedModel(config, vocabulary, encoder = encoder, decoder = decoder)
                 }
             }
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             sessions.forEach { runCatching { it.close() } }
             throw failure
         }
@@ -390,8 +390,9 @@ class OnnxHmerEngine(
     ): HmerInferenceResult.Recognized {
         val session = checkNotNull(model.single)
         val image = imageTensor(raster)
-        val mask = config.maskInput?.let { floatTensor(raster.buildMaskArray(config.imageMaskValue, 1f), raster.shape()) }
+        var mask: OnnxTensor? = null
         try {
+            mask = config.maskInput?.let { floatTensor(raster.buildMaskArray(config.imageMaskValue, 1f), raster.shape()) }
             if (decodingStrategy == DecodingStrategy.GREEDY) {
                 val generated = mutableListOf(model.vocabulary.startId)
                 var reachedEnd = false
@@ -475,12 +476,13 @@ class OnnxHmerEngine(
         val decoder = checkNotNull(model.decoder)
         val image = imageTensor(raster)
         val maskShape3d = longArrayOf(1L, raster.height.toLong(), raster.width.toLong())
-        val encoderMask = config.encoderMaskInput?.let {
-            val use3d = config.encoderFeatureMaskOutput != null
-            val shape = if (use3d) maskShape3d else raster.shape()
-            floatTensor(raster.buildMaskArray(config.imageMaskValue, 1f), shape)
-        }
+        var encoderMask: OnnxTensor? = null
         try {
+            encoderMask = config.encoderMaskInput?.let {
+                val use3d = config.encoderFeatureMaskOutput != null
+                val shape = if (use3d) maskShape3d else raster.shape()
+                floatTensor(raster.buildMaskArray(config.imageMaskValue, 1f), shape)
+            }
             val encoderInputs = HashMap<String, OnnxTensorLike>()
             encoderInputs[config.imageInput] = image
             if (encoderMask != null && config.encoderMaskInput != null) encoderInputs[config.encoderMaskInput] = encoderMask
@@ -508,9 +510,10 @@ class OnnxHmerEngine(
                     var stepIndex = 0
                     while (stepIndex < config.maxSequenceLength && !reachedEnd) {
                         val tokenInput = tokenTensor(generated)
-                        val coverageInput = if (hasExternalCoverage) floatTensor(coverage, coverageShape) else null
+                        var coverageInput: OnnxTensor? = null
                         var nextCoverage: FloatArray? = null
                         val step = try {
+                            coverageInput = if (hasExternalCoverage) floatTensor(coverage, coverageShape) else null
                             val inputs = HashMap<String, OnnxTensorLike>()
                             inputs[config.decoderFeatureInput] = feature
                             if (featureMask != null && config.decoderMaskInput != null) inputs[config.decoderMaskInput] = featureMask
@@ -552,10 +555,11 @@ class OnnxHmerEngine(
 
                         for (hyp in activeBeams) {
                             val tokenInput = tokenTensor(hyp.tokens)
-                            val coverageInput = if (hasExternalCoverage) floatTensor(hyp.coverage ?: initialCoverage, coverageShape) else null
+                            var coverageInput: OnnxTensor? = null
                             var stepLogits: FloatArray? = null
                             var nextCov: FloatArray? = null
                             try {
+                                coverageInput = if (hasExternalCoverage) floatTensor(hyp.coverage ?: initialCoverage, coverageShape) else null
                                 val inputs = HashMap<String, OnnxTensorLike>()
                                 inputs[config.decoderFeatureInput] = feature
                                 if (featureMask != null && config.decoderMaskInput != null) inputs[config.decoderMaskInput] = featureMask
@@ -681,6 +685,7 @@ class OnnxHmerEngine(
 /** Selects the vocabulary index from the last sequence position of [1,V] or [1,T,V] logits. */
 internal fun selectGreedyToken(logits: FloatArray, shape: LongArray, vocabularySize: Int): Int {
     require(vocabularySize > 0 && shape.isNotEmpty())
+    require(shape.first() == 1L) { "Expected batch dimension 1, got ${shape.first()}" }
     require(shape.last() == vocabularySize.toLong()) {
         "Logit vocabulary dimension ${shape.last()} does not match vocabulary size $vocabularySize"
     }

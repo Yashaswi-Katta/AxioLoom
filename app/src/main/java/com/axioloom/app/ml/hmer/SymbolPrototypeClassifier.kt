@@ -105,7 +105,9 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
         }
 
         fun processStrokes(strokePolylines: List<List<Offset>>): List<NormalizedPoint> {
-            val validStrokes = strokePolylines.filter { it.isNotEmpty() }
+            val validStrokes = strokePolylines
+                .map { stroke -> stroke.filter { it.x.isFinite() && it.y.isFinite() } }
+                .filter { it.isNotEmpty() }
             if (validStrokes.isEmpty()) {
                 return List(TARGET_POINTS) { NormalizedPoint(0.5f, 0.5f) }
             }
@@ -362,6 +364,7 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
     ): Float {
         val n = a.size
         val m = b.size
+        if (n == 0 || m == 0) return 8f
         val dp = Array(n + 1) { FloatArray(m + 1) { Float.POSITIVE_INFINITY } }
         dp[0][0] = 0f
 
@@ -530,18 +533,23 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
                 }
                 val numIds = numStrokes.mapTo(HashSet()) { it.id }
                 val denIds = denStrokes.mapTo(HashSet()) { it.id }
-                if (numStrokes.isNotEmpty() && denStrokes.isNotEmpty() &&
-                    numIds.none { it in denIds } &&
-                    numStrokes.size + denStrokes.size + 1 == timedStrokes.size
-                ) {
-                    val numRec = recognizeExpression(numStrokes)
-                    val denRec = recognizeExpression(denStrokes)
-                    if (numRec != null && denRec != null) {
-                        val fracLatex = "\\frac{${numRec.latex}}{${denRec.latex}}"
-                        val alts = mutableListOf<String>()
-                        numRec.alternatives.forEach { alts.add("\\frac{$it}{${denRec.latex}}") }
-                        denRec.alternatives.forEach { alts.add("\\frac{${numRec.latex}}{$it}") }
-                        return ExpressionRecognitionResult(fracLatex, alts.distinct().take(4))
+                if (numStrokes.isNotEmpty() && denStrokes.isNotEmpty() && numIds.none { it in denIds }) {
+                    val leftStrokes = otherStrokes.filter { it.id !in numIds && it.id !in denIds && it.bounds.center.x < barBounds.left }
+                    val rightStrokes = otherStrokes.filter { it.id !in numIds && it.id !in denIds && it.bounds.center.x > barBounds.right }
+                    if (leftStrokes.size + rightStrokes.size + numStrokes.size + denStrokes.size + 1 == timedStrokes.size) {
+                        val numRec = recognizeExpression(numStrokes)
+                        val denRec = recognizeExpression(denStrokes)
+                        if (numRec != null && denRec != null) {
+                            val leftRec = if (leftStrokes.isNotEmpty()) recognizeExpression(leftStrokes) else null
+                            val rightRec = if (rightStrokes.isNotEmpty()) recognizeExpression(rightStrokes) else null
+                            val leftPrefix = leftRec?.latex?.takeIf { it.isNotBlank() }?.let { "$it " } ?: ""
+                            val rightSuffix = rightRec?.latex?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+                            val fracLatex = "\\frac{${numRec.latex}}{${denRec.latex}}"
+                            val alts = mutableListOf<String>()
+                            numRec.alternatives.forEach { alts.add("$leftPrefix\\frac{$it}{${denRec.latex}}$rightSuffix") }
+                            denRec.alternatives.forEach { alts.add("$leftPrefix\\frac{${numRec.latex}}{$it}$rightSuffix") }
+                            return ExpressionRecognitionResult("$leftPrefix$fracLatex$rightSuffix", alts.distinct().take(4))
+                        }
                     }
                 }
             }
@@ -835,8 +843,12 @@ class SymbolPrototypeClassifier(private val context: Context? = null) {
             val file = File(ctx.filesDir, PROTOTYPES_FILE_NAME)
             val tmp = File(ctx.filesDir, "$PROTOTYPES_FILE_NAME.tmp")
             try {
-                tmp.writeText(array.toString(2))
-                if (!tmp.renameTo(file)) tmp.copyTo(file, overwrite = true)
+                java.io.FileOutputStream(tmp).use { out ->
+                    out.write(array.toString(2).toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+                check(tmp.renameTo(file)) { "Failed to rename prototypes file atomically" }
             } finally {
                 if (tmp.exists()) tmp.delete()
             }

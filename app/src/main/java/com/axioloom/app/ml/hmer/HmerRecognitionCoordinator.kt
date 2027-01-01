@@ -44,7 +44,7 @@ class HmerRecognitionCoordinator(
     private val prototypeClassifier: SymbolPrototypeClassifier? = null,
     private val onResult: (BlockRevision, BlockRecognitionOutcome) -> Unit
 ) : AutoCloseable {
-    var onTiming: ((rasterMs: Double, inferenceMs: Double) -> Unit)? = null
+    @Volatile var onTiming: ((rasterMs: Double, inferenceMs: Double) -> Unit)? = null
     private val monitor = Any()
     private val jobs = mutableMapOf<UUID, Job>()
     private val latestTickets = mutableMapOf<UUID, BlockRevision>()
@@ -142,7 +142,7 @@ class HmerRecognitionCoordinator(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (failure: Exception) {
+                } catch (failure: Throwable) {
                     BlockRecognitionOutcome.Failed(
                         "Could not rasterize or recognize block: ${failure.message ?: failure.javaClass.simpleName}"
                     )

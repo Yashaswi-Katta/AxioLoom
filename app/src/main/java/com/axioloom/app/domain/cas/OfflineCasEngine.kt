@@ -176,10 +176,12 @@ class OfflineCasEngine : Closeable {
         if (kotlin.math.abs(rawA) < 1e-12) return null
         val bn = coeffs[1] / rawA
         val cn = coeffs[0] / rawA
+        val disc = bn * bn - 4.0 * cn
+        if (!bn.isFinite() || !cn.isFinite() || !disc.isFinite()) return null
         val x = SymjaCompiler.encode(indep)
         val y = SymjaCompiler.encode(dep)
-        val disc = bn * bn - 4.0 * cn
         val discTol = 1e-9 * maxOf(1.0, bn * bn + 4.0 * kotlin.math.abs(cn))
+        if (!discTol.isFinite()) return null
         fun fmt(v: Double): String {
             val rounded = kotlin.math.round(v)
             return if (kotlin.math.abs(v) < 1e15 && kotlin.math.abs(v - rounded) < 1e-9) {
@@ -192,15 +194,18 @@ class OfflineCasEngine : Closeable {
             disc > discTol -> {
                 val r1 = (-bn + kotlin.math.sqrt(disc)) / 2.0
                 val r2 = (-bn - kotlin.math.sqrt(disc)) / 2.0
+                if (!r1.isFinite() || !r2.isFinite()) return null
                 "C(1)*E^(${fmt(r1)}*$x) + C(2)*E^(${fmt(r2)}*$x)"
             }
             kotlin.math.abs(disc) <= discTol -> {
                 val r = -bn / 2.0
+                if (!r.isFinite()) return null
                 "(C(1) + C(2)*$x)*E^(${fmt(r)}*$x)"
             }
             else -> {
                 val alpha = -bn / 2.0
                 val beta = kotlin.math.sqrt(-disc) / 2.0
+                if (!alpha.isFinite() || !beta.isFinite()) return null
                 val env = if (kotlin.math.abs(alpha) < 1e-9) "" else "E^(${fmt(alpha)}*$x)*"
                 "${env}(C(1)*Cos(${fmt(beta)}*$x) + C(2)*Sin(${fmt(beta)}*$x))"
             }

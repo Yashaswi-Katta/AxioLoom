@@ -75,7 +75,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         a: Double,
         b: Double
     ): RollesResult {
-        require(a < b) { "Interval must have a < b, got [$a, $b]" }
+        require(a.isFinite() && b.isFinite() && a < b) { "Interval must be finite with a < b, got [$a, $b]" }
         val (continuous, differentiable) = checkContinuityAndDifferentiability(fSymjaExpr, variable, a, b)
 
         val fa = evaluateNumeric(fSymjaExpr, variable, a)
@@ -137,7 +137,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         a: Double,
         b: Double
     ): LagrangeMvtResult {
-        require(a < b) { "Interval must have a < b, got [$a, $b]" }
+        require(a.isFinite() && b.isFinite() && a < b) { "Interval must be finite with a < b, got [$a, $b]" }
         val (continuous, differentiable) = checkContinuityAndDifferentiability(fSymjaExpr, variable, a, b)
 
         val fa = evaluateNumeric(fSymjaExpr, variable, a)
@@ -215,7 +215,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         a: Double,
         b: Double
     ): CauchyMvtResult {
-        require(a < b) { "Interval must have a < b, got [$a, $b]" }
+        require(a.isFinite() && b.isFinite() && a < b) { "Interval must be finite with a < b, got [$a, $b]" }
         val (fCont, fDiff) = checkContinuityAndDifferentiability(fSymjaExpr, variable, a, b)
         val (gCont, gDiff) = checkContinuityAndDifferentiability(gSymjaExpr, variable, a, b)
 
@@ -224,9 +224,11 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val ga = evaluateNumeric(gSymjaExpr, variable, a)
         val gb = evaluateNumeric(gSymjaExpr, variable, b)
 
-        val gDiffNonZero = abs(gb - ga) > 1e-7 && !gb.isNaN() && !ga.isNaN()
+        val endpointsFinite = ga.isFinite() && gb.isFinite() && fa.isFinite() && fb.isFinite()
+        val gTol = 1e-12 * maxOf(1.0, abs(ga), abs(gb))
+        val gDiffNonZero = endpointsFinite && abs(gb - ga) > gTol
         val ratio = if (gDiffNonZero) (fb - fa) / (gb - ga) else Double.NaN
-        val ratioValid = !ratio.isNaN() && !ratio.isInfinite()
+        val ratioValid = ratio.isFinite()
         val ratioLatex = if (gDiffNonZero && ratioValid) cas.evalCommandToLatex("Together(((${fb.toSymja()}) - (${fa.toSymja()})) / ((${gb.toSymja()}) - (${ga.toSymja()})))") else "\\text{Undefined}"
 
         val continuous = fCont && gCont
@@ -292,6 +294,8 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             val cmd = "N(ReplaceAll($expr, $variable -> (${value.toSymja()})))"
             val raw = cas.evalRaw(cmd)
             parseSymjaDouble(raw) ?: Double.NaN
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (_: Exception) {
             Double.NaN
         }
@@ -313,11 +317,13 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
             // Check derivative denominator singularities for differentiability on (a, b)
             val derivDenomSolve = cas.evalRaw("N(Solve(Denominator(Together(D($expr, $variable))) == 0, $variable))")
             val derivRoots = extractRootsFromSymja(derivDenomSolve, variable)
-            val eps = 1e-6
+            val eps = minOf(1e-6, (b - a) * 1e-4)
             val hasDiffSingularity = derivRoots.any { it > (a + eps) && it < (b - eps) }
             if (hasDiffSingularity) return true to false
 
             true to true
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (_: Exception) {
             true to true
         }
@@ -335,7 +341,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val validSym = mutableListOf<String>()
         val validNum = mutableListOf<Double>()
 
-        val eps = 1e-6
+        val eps = minOf(1e-6, (b - a) * 1e-4)
         for (symRoot in symList) {
             try {
                 val numRaw = cas.evalRaw("N($symRoot)")
@@ -346,6 +352,8 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
                         validNum += n
                     }
                 }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
             } catch (_: Exception) {}
         }
 
@@ -354,18 +362,35 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
 
     private fun parseSymjaDouble(raw: String): Double? {
         val cleaned = raw.trim()
-            .replace(Regex("""\*10\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*10\*\*(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*10\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*10\*\*(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
         return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
     private fun extractSymbolicRootsFromSymja(raw: String, variable: String): List<String> {
         val results = mutableListOf<String>()
-        val regex = Regex("""\b${Regex.escape(variable)}\s*->\s*([^,\}]+)""")
-        regex.findAll(raw).forEach { match ->
-            val sym = match.groupValues[1].trim()
-            if (!COMPLEX_I_REGEX.containsMatchIn(sym) && !sym.contains("Indeterminate") && !sym.contains("Infinity")) { // exclude complex/non-finite
+        val arrowRegex = Regex("""\b${Regex.escape(variable)}\s*->\s*""")
+        arrowRegex.findAll(raw).forEach { match ->
+            var i = match.range.last + 1
+            var depthParen = 0
+            var depthBrace = 0
+            var depthBracket = 0
+            val start = i
+            while (i < raw.length) {
+                when (raw[i]) {
+                    '(' -> depthParen++
+                    ')' -> if (depthParen > 0) depthParen-- else break
+                    '{' -> depthBrace++
+                    '}' -> if (depthBrace > 0) depthBrace-- else break
+                    '[' -> depthBracket++
+                    ']' -> if (depthBracket > 0) depthBracket-- else break
+                    ',' -> if (depthParen == 0 && depthBrace == 0 && depthBracket == 0) break
+                }
+                i++
+            }
+            val sym = raw.substring(start, i).trim()
+            if (sym.isNotEmpty() && !COMPLEX_I_REGEX.containsMatchIn(sym) && !sym.contains("Indeterminate") && !sym.contains("Infinity")) {
                 results += sym
             }
         }

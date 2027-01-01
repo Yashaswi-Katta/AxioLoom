@@ -172,9 +172,9 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
 
     private fun parseSymjaDouble(raw: String): Double? {
         val cleaned = raw.trim()
-            .replace(Regex("""\*10\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*10\*\*(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
-            .replace(Regex("""\*\^(?:\((-?\d+)\)|(-?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*10\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*10\*\*(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
+            .replace(Regex("""\*\^(?:\(([+-]?\d+)\)|([+-]?\d+))""")) { m -> "e${m.groupValues[1]}${m.groupValues[2]}" }
         return cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
@@ -183,14 +183,14 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         val parts = mutableListOf<String>()
         for (k in coeffs.indices.reversed()) {
             val c = coeffs[k].trim()
-            if (c == "0" || c == "0.0") continue
-            val cVal = c.toDoubleOrNull()
+            val cVal = parseSymjaDouble(c)
+            if (c == "0" || c == "0.0" || c == "-0.0" || cVal == 0.0) continue
             val varTerm = when (k) {
                 0 -> ""
                 1 -> "\\lambda"
                 else -> "\\lambda^$k"
             }
-            val cClean = if (c.endsWith(".0")) c.substringBefore(".0") else c
+            val cClean = c.removeSuffix(".0")
             val compound = hasTopLevelAddSub(cClean)
             val isNegative = !compound && ((cVal != null && cVal < 0) || cClean.startsWith("-"))
             val absC = if (isNegative && cClean.startsWith("-")) cClean.substring(1).trim() else cClean
@@ -241,10 +241,12 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             val eqParts = mutableListOf<String>()
             for (k in coeffs.indices.reversed()) {
                 val c = coeffs[k].trim()
-                if (c == "0" || c == "0.0") continue
-                val cVal = c.toDoubleOrNull()
-                val isNegative = (cVal != null && cVal < 0) || c.startsWith("-")
-                val absC = if (c.startsWith("-")) c.substring(1).trim() else c
+                val cVal = parseSymjaDouble(c)
+                if (c == "0" || c == "0.0" || c == "-0.0" || cVal == 0.0) continue
+                val compound = hasTopLevelAddSub(c)
+                val isNegative = !compound && ((cVal != null && cVal < 0) || c.startsWith("-"))
+                val absC = if (isNegative && c.startsWith("-")) c.substring(1).trim() else c
+                val wrapped = if (compound) "($c)" else c
                 val matSymbol = when (k) {
                     0 -> "I"
                     1 -> "A"
@@ -253,10 +255,10 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                 if (eqParts.isEmpty()) {
                     if (c == "1" || c == "1.0") eqParts += matSymbol
                     else if (c == "-1" || c == "-1.0") eqParts += "-$matSymbol"
-                    else eqParts += "$c $matSymbol"
+                    else eqParts += "$wrapped $matSymbol"
                 } else {
                     if (!isNegative) {
-                        val coeffStr = if (c == "1" || c == "1.0") "" else "$c "
+                        val coeffStr = if (c == "1" || c == "1.0") "" else "$wrapped "
                         eqParts += "+ $coeffStr$matSymbol"
                     } else {
                         val coeffStr = if (absC == "1" || absC == "1.0") "" else "$absC "
@@ -273,10 +275,12 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                 val invParts = mutableListOf<String>()
                 for (k in (1 until coeffs.size).reversed()) {
                     val c = coeffs[k].trim()
-                    if (c == "0" || c == "0.0") continue
-                    val cVal = c.toDoubleOrNull()
-                    val isNegative = (cVal != null && cVal < 0) || c.startsWith("-")
-                    val absC = if (c.startsWith("-")) c.substring(1).trim() else c
+                    val cVal = parseSymjaDouble(c)
+                    if (c == "0" || c == "0.0" || c == "-0.0" || cVal == 0.0) continue
+                    val compound = hasTopLevelAddSub(c)
+                    val isNegative = !compound && ((cVal != null && cVal < 0) || c.startsWith("-"))
+                    val absC = if (isNegative && c.startsWith("-")) c.substring(1).trim() else c
+                    val wrapped = if (compound) "($c)" else c
                     val matSymbol = when (k - 1) {
                         0 -> "I"
                         1 -> "A"
@@ -285,10 +289,10 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
                     if (invParts.isEmpty()) {
                         if (c == "1" || c == "1.0") invParts += matSymbol
                         else if (c == "-1" || c == "-1.0") invParts += "-$matSymbol"
-                        else invParts += "$c $matSymbol"
+                        else invParts += "$wrapped $matSymbol"
                     } else {
                         if (!isNegative) {
-                            val coeffStr = if (c == "1" || c == "1.0") "" else "$c "
+                            val coeffStr = if (c == "1" || c == "1.0") "" else "$wrapped "
                             invParts += "+ $coeffStr$matSymbol"
                         } else {
                             val coeffStr = if (absC == "1" || absC == "1.0") "" else "$absC "
@@ -309,6 +313,8 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             } else ""
 
             Triple(chEq, isZero, chInv)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (_: Exception) {
             Triple("p(A) = 0", false, "")
         }

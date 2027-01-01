@@ -127,7 +127,9 @@ class MainActivity : ComponentActivity() {
                                 File(context.filesDir, "workspace_v1.json").delete()
                                 AxioLoomApp.clearSavedCrash(context)
                             }
-                            runOnUiThread { recreate() }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) recreate()
+                            }
                         }.start()
                         Unit
                     }
@@ -135,8 +137,9 @@ class MainActivity : ComponentActivity() {
                     if (diagnosticError != null) {
                         DiagnosticsScreen(
                             errorText = diagnosticError!!,
+                            abortedStage = AxioLoomApp.previousLaunchAbortedStage,
                             onDismiss = {
-                                AxioLoomApp.clearSavedCrash(context)
+                                Thread { AxioLoomApp.clearSavedCrash(context.applicationContext) }.start()
                                 diagnosticError = null
                                 if (activeVm == null) {
                                     activeVm = createViewModel()
@@ -155,7 +158,8 @@ class MainActivity : ComponentActivity() {
                     } else {
                         DiagnosticsScreen(
                             errorText = startupError ?: "Could not initialize AxioLoom workspace.",
-                            onDismiss = { recreate() },
+                            abortedStage = AxioLoomApp.previousLaunchAbortedStage,
+                            onDismiss = { if (!isFinishing && !isDestroyed) recreate() },
                             onResetData = resetAllData
                         )
                     }
@@ -168,6 +172,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun DiagnosticsScreen(
     errorText: String,
+    abortedStage: String? = null,
     onDismiss: () -> Unit,
     onResetData: () -> Unit
 ) {
@@ -220,6 +225,13 @@ private fun DiagnosticsScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
+                if (!abortedStage.isNullOrBlank()) {
+                    Text(
+                        text = "LAST STAGE BEFORE ABORT: $abortedStage",
+                        color = colors.accentAmber,
+                        style = UmbraTextStyles.Telemetry
+                    )
+                }
 
                 val wellShape = RoundedCornerShape(UmbraRadii.Md)
                 Box(
@@ -229,7 +241,10 @@ private fun DiagnosticsScreen(
                         .background(colors.bgRecessed, wellShape)
                         .border(1.dp, colors.borderSubtle, wellShape)
                 ) {
-                    UmbraRegistrationBrackets(color = colors.gridCrosshair)
+                    UmbraRegistrationBrackets(
+                        color = colors.gridCrosshair,
+                        modifier = Modifier.matchParentSize()
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

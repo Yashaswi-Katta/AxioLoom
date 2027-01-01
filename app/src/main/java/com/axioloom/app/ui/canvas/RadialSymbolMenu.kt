@@ -1,5 +1,6 @@
 package com.axioloom.app.ui.canvas
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -23,6 +24,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.axioloom.app.ui.theme.UmbraMotion
@@ -78,13 +81,15 @@ fun RadialSymbolMenu(
     val currentOnSelect by rememberUpdatedState(onSelectTemplate)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    fun hitSector(pos: Offset, width: Int, height: Int, rInner: Float, rOuter: Float): Int? {
-        val cx = if (width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, width - rOuter) else screenCenter.x
-        val cy = if (height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, height - rOuter) else screenCenter.y
+    BackHandler(onBack = onDismiss)
+
+    fun hitSector(pos: Offset, width: Int, height: Int, rInner: Float, rOuter: Float, rimPx: Float): Int? {
+        val cx = if (width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, width - rOuter) else width / 2f
+        val cy = if (height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, height - rOuter) else height / 2f
         val dx = pos.x - cx
         val dy = pos.y - cy
         val dist = hypot(dx, dy)
-        if (dist < rInner || dist > rOuter + 6f) return null
+        if (dist < rInner || dist > rOuter + rimPx) return null
         val angleDeg = (atan2(dy, dx) * 180.0 / PI + 360.0) % 360.0
         val sliceDeg = 360.0 / RADIAL_MENU_ITEMS.size
         return ((angleDeg + sliceDeg / 2.0) % 360.0 / sliceDeg).toInt()
@@ -95,28 +100,42 @@ fun RadialSymbolMenu(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { this.alpha = alpha }
+            .semantics { contentDescription = "Symbol template radial menu. Press back or tap center to dismiss." }
             .pointerInput(screenCenter, worldCenter) {
                 awaitEachGesture {
-                    val rInner = 34.dp.toPx()
-                    val rOuter = 112.dp.toPx()
-                    val down = awaitFirstDown()
-                    down.consume()
-                    var lastPos = down.position
-                    hoveredIndex = hitSector(lastPos, size.width, size.height, rInner, rOuter)
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        lastPos = change.position
-                        hoveredIndex = hitSector(lastPos, size.width, size.height, rInner, rOuter)
-                        change.consume()
-                        if (!change.pressed) break
+                    val maxRadius = minOf(size.width, size.height) / 2f - 8.dp.toPx()
+                    val rOuter = minOf(112.dp.toPx(), maxRadius.coerceAtLeast(40.dp.toPx()))
+                    val rInner = minOf(34.dp.toPx(), rOuter * 0.34f)
+                    val rimPx = 6.dp.toPx()
+                    var cancelled = false
+                    var lastPos = Offset.Zero
+                    try {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        lastPos = down.position
+                        hoveredIndex = hitSector(lastPos, size.width, size.height, rInner, rOuter, rimPx)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || change.isConsumed) {
+                                cancelled = true
+                                break
+                            }
+                            lastPos = change.position
+                            hoveredIndex = hitSector(lastPos, size.width, size.height, rInner, rOuter, rimPx)
+                            change.consume()
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        hoveredIndex = null
                     }
-                    val chosen = hitSector(lastPos, size.width, size.height, rInner, rOuter)
-                    hoveredIndex = null
-                    if (chosen != null) {
-                        currentOnSelect(RADIAL_MENU_ITEMS[chosen].templateLatex, worldCenter)
-                    } else {
-                        currentOnDismiss()
+                    if (!cancelled) {
+                        val chosen = hitSector(lastPos, size.width, size.height, rInner, rOuter, rimPx)
+                        if (chosen != null) {
+                            currentOnSelect(RADIAL_MENU_ITEMS[chosen].templateLatex, worldCenter)
+                        } else {
+                            currentOnDismiss()
+                        }
                     }
                 }
             }
@@ -133,10 +152,11 @@ fun RadialSymbolMenu(
                     scaleY = scale
                 }
         ) {
-            val rInner = 34.dp.toPx()
-            val rOuter = 112.dp.toPx()
-            val cx = if (size.width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, size.width - rOuter) else screenCenter.x
-            val cy = if (size.height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, size.height - rOuter) else screenCenter.y
+            val maxRadius = minOf(size.width, size.height) / 2f - 8.dp.toPx()
+            val rOuter = minOf(112.dp.toPx(), maxRadius.coerceAtLeast(40.dp.toPx()))
+            val rInner = minOf(34.dp.toPx(), rOuter * 0.34f)
+            val cx = if (size.width > 2 * rOuter) screenCenter.x.coerceIn(rOuter, size.width - rOuter) else size.width / 2f
+            val cy = if (size.height > 2 * rOuter) screenCenter.y.coerceIn(rOuter, size.height - rOuter) else size.height / 2f
             val numSlices = RADIAL_MENU_ITEMS.size
             val sliceDeg = 360.0 / numSlices
 

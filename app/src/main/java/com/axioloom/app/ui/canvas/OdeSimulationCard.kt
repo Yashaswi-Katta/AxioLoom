@@ -29,10 +29,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.axioloom.app.domain.model.MathExpr
@@ -48,6 +50,7 @@ import com.axioloom.app.ui.theme.UmbraTextStyles
 import com.axioloom.app.ui.theme.UmbraTheme
 import com.axioloom.app.ui.theme.umbraSliderColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.max
@@ -90,22 +93,27 @@ fun OdeSimulationCard(
         paramSlider,
         initialPos
     ) {
+        value = null
+        val job = coroutineContext[kotlinx.coroutines.Job]
         value = withContext(Dispatchers.Default) {
             when (selectedPreset) {
                 OdeSystemPreset.VAN_DER_POL ->
-                    OdeNumericalSimulator.vanDerPol(mu = paramSlider.toDouble(), y0 = initialPos.toDouble())
+                    OdeNumericalSimulator.vanDerPol(mu = paramSlider.toDouble(), y0 = initialPos.toDouble(), isCancelled = { job?.isActive == false })
                 OdeSystemPreset.HARMONIC ->
-                    OdeNumericalSimulator.harmonicOscillator(omega = paramSlider.toDouble(), y0 = initialPos.toDouble())
+                    OdeNumericalSimulator.harmonicOscillator(omega = paramSlider.toDouble(), y0 = initialPos.toDouble(), isCancelled = { job?.isActive == false })
                 OdeSystemPreset.PENDULUM ->
-                    OdeNumericalSimulator.nonLinearPendulum(damping = paramSlider.toDouble() * 0.1, theta0 = initialPos.toDouble() * 2.0)
+                    OdeNumericalSimulator.nonLinearPendulum(damping = paramSlider.toDouble() * 0.1, theta0 = initialPos.toDouble() * 2.0, isCancelled = { job?.isActive == false })
                 OdeSystemPreset.LORENZ ->
                     OdeNumericalSimulator.lorenzAttractor(
                         rho = 28.0 * (paramSlider.toDouble() / 1.5),
-                        x0 = if (initialPos == 0f) 0.01 else initialPos.toDouble()
+                        x0 = if (initialPos == 0f) 0.01 else initialPos.toDouble(),
+                        isCancelled = { job?.isActive == false }
                     )
             }
         }
     }
+    val series0 = remember(trajectory) { trajectory?.getSeries(0) }
+    val series1 = remember(trajectory) { trajectory?.let { if (it.stateCount > 1) it.getSeries(1) else null } }
 
     val outerShape = RoundedCornerShape(UmbraRadii.Md)
     Column(
@@ -121,17 +129,24 @@ fun OdeSimulationCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     text = "ODE  /  RK45 SOLVER",
                     color = colors.textMuted,
-                    style = UmbraTextStyles.Taxonomy
+                    style = UmbraTextStyles.Taxonomy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = selectedPreset.title,
                     color = colors.textPrimary,
                     fontSize = 14.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             UmbraIconButton(
@@ -199,6 +214,7 @@ fun OdeSimulationCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(220.dp)
+                    .clip(wellShape)
                     .background(colors.bgRecessed, wellShape)
                     .border(1.dp, colors.borderHairline, wellShape)
             ) {
@@ -224,10 +240,10 @@ fun OdeSimulationCard(
                             val dt = max(1e-4, tMax - tMin)
                             if (!dt.isFinite()) return@Canvas
 
-                            val series1 = traj.getSeries(0)
-                            val series2 = if (traj.stateCount > 1) traj.getSeries(1) else null
-                            val r1 = finiteRange(series1)
-                            val r2 = series2?.let { finiteRange(it) }
+                            val s1 = series0 ?: return@Canvas
+                            val s2 = series1
+                            val r1 = finiteRange(s1)
+                            val r2 = s2?.let { finiteRange(it) }
                             if (r1 == null && r2 == null) return@Canvas
                             var yMin = r1?.first ?: r2!!.first
                             var yMax = r1?.second ?: r2!!.second
@@ -249,7 +265,7 @@ fun OdeSimulationCard(
                             var started1 = false
                             for (i in 0 until traj.stepCount) {
                                 val t = traj.timePoints[i]
-                                val v = series1[i]
+                                val v = s1[i]
                                 if (!t.isFinite() || !v.isFinite()) { started1 = false; continue }
                                 val px = (w * (t - tMin) / dt).toFloat()
                                 val py = (h * (1.0 - (v - yMin) / dy)).toFloat()
@@ -258,12 +274,12 @@ fun OdeSimulationCard(
                             }
                             drawPath(path1, colors.accentAmber, style = Stroke(width = 2.dp.toPx()))
 
-                            if (series2 != null) {
+                            if (s2 != null) {
                                 val path2 = Path()
                                 var started2 = false
                                 for (i in 0 until traj.stepCount) {
                                     val t = traj.timePoints[i]
-                                    val v = series2[i]
+                                    val v = s2[i]
                                     if (!t.isFinite() || !v.isFinite()) { started2 = false; continue }
                                     val px = (w * (t - tMin) / dt).toFloat()
                                     val py = (h * (1.0 - (v - yMin) / dy)).toFloat()
@@ -273,8 +289,8 @@ fun OdeSimulationCard(
                                 drawPath(path2, colors.accentGreen, style = Stroke(width = 1.5.dp.toPx()))
                             }
                         } else {
-                            val s1 = traj.getSeries(0)
-                            val s2 = if (traj.stateCount > 1) traj.getSeries(1) else traj.getSeries(0)
+                            val s1 = series0 ?: return@Canvas
+                            val s2 = series1 ?: s1
                             val r1 = finiteRange(s1) ?: return@Canvas
                             val r2 = finiteRange(s2) ?: return@Canvas
                             val xMin = r1.first; val xMax = r1.second
@@ -285,8 +301,8 @@ fun OdeSimulationCard(
 
                             val cx = (w * (0.0 - xMin) / dx).toFloat()
                             val cy = (h * (1.0 - (0.0 - yMin) / dy)).toFloat()
-                            if (cx.isFinite()) drawLine(colors.gridCrosshair, Offset(cx, 0f), Offset(cx, h), 1f)
-                            if (cy.isFinite()) drawLine(colors.gridCrosshair, Offset(0f, cy), Offset(w, cy), 1f)
+                            if (cx.isFinite() && cx in 0f..w) drawLine(colors.gridCrosshair, Offset(cx, 0f), Offset(cx, h), 1f)
+                            if (cy.isFinite() && cy in 0f..h) drawLine(colors.gridCrosshair, Offset(0f, cy), Offset(w, cy), 1f)
 
                             val path = Path()
                             var started = false
@@ -310,7 +326,7 @@ fun OdeSimulationCard(
                         }
                     }
                 }
-                UmbraRegistrationBrackets(color = colors.gridCrosshair)
+                UmbraRegistrationBrackets(color = colors.gridCrosshair, modifier = Modifier.fillMaxSize())
             }
 
             // Legend row

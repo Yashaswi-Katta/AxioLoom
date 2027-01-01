@@ -93,12 +93,18 @@ object OdeNumericalSimulator {
         rtol: Double = 1e-5,
         atol: Double = 1e-7,
         maxSteps: Int = 10000,
-        initialStepSize: Double = 0.01
+        initialStepSize: Double = 0.01,
+        isCancelled: () -> Boolean = { false }
     ): OdeTrajectory {
         val n = initialState.size
         require(n > 0) { "Initial state must not be empty" }
         require(variableNames.size == n) { "variableNames size must match initialState size" }
-        require(tMax > t0) { "tMax must be greater than t0" }
+        require(t0.isFinite() && tMax.isFinite() && tMax > t0) { "tMax must be finite and greater than finite t0" }
+        require(initialState.all { it.isFinite() }) { "Initial state must contain only finite values" }
+        require(rtol.isFinite() && rtol >= 0.0) { "rtol must be finite and non-negative" }
+        require(atol.isFinite() && atol > 0.0) { "atol must be finite and positive" }
+        require(maxSteps > 0) { "maxSteps must be positive" }
+        require(initialStepSize.isFinite() && initialStepSize > 0.0) { "initialStepSize must be finite and positive" }
         var t = t0
         var y = initialState.clone()
         var h = max(1e-6, min(initialStepSize, (tMax - t0) / 10.0))
@@ -113,7 +119,7 @@ object OdeNumericalSimulator {
         var k1 = f(t, y)
 
         var stepCount = 0
-        while (t < tMax && stepCount < maxSteps) {
+        while (t < tMax && stepCount < maxSteps && !isCancelled()) {
             stepCount++
             if (t + h > tMax) {
                 h = tMax - t
@@ -172,7 +178,7 @@ object OdeNumericalSimulator {
                 if (h < 1e-12) break
                 continue
             }
-            if (err <= 1.0 || h <= 1e-12) {
+            if (err <= 1.0) {
                 if (t + h == t) break
                 // Accept step
                 t += h
@@ -182,8 +188,9 @@ object OdeNumericalSimulator {
                 states.add(y.clone())
                 h = max(1e-12, h * factor)
             } else {
-                // Reject step and retry with smaller h
-                h *= factor
+                // Reject step; stop if minimum step size reached to prevent stalling
+                if (h <= 1e-12 || t + h == t) break
+                h = max(1e-12, h * factor)
             }
         }
 
@@ -197,36 +204,39 @@ object OdeNumericalSimulator {
     /**
      * Presets for standard engineering systems.
      */
-    fun harmonicOscillator(omega: Double = 1.0, y0: Double = 1.0, v0: Double = 0.0, tMax: Double = 2.0 * PI): OdeTrajectory {
+    fun harmonicOscillator(omega: Double = 1.0, y0: Double = 1.0, v0: Double = 0.0, tMax: Double = 2.0 * PI, isCancelled: () -> Boolean = { false }): OdeTrajectory {
         return integrate(
             f = { _, s -> doubleArrayOf(s[1], -omega * omega * s[0]) },
             initialState = doubleArrayOf(y0, v0),
             tMax = tMax,
-            variableNames = listOf("y (pos)", "v (vel)")
+            variableNames = listOf("y (pos)", "v (vel)"),
+            isCancelled = isCancelled
         )
     }
 
-    fun vanDerPol(mu: Double = 1.5, y0: Double = 0.5, v0: Double = 0.0, tMax: Double = 20.0): OdeTrajectory {
+    fun vanDerPol(mu: Double = 1.5, y0: Double = 0.5, v0: Double = 0.0, tMax: Double = 20.0, isCancelled: () -> Boolean = { false }): OdeTrajectory {
         return integrate(
             f = { _, s -> doubleArrayOf(s[1], mu * (1.0 - s[0] * s[0]) * s[1] - s[0]) },
             initialState = doubleArrayOf(y0, v0),
             tMax = tMax,
-            variableNames = listOf("y (displacement)", "y' (velocity)")
+            variableNames = listOf("y (displacement)", "y' (velocity)"),
+            isCancelled = isCancelled
         )
     }
 
-    fun nonLinearPendulum(lengthM: Double = 1.0, damping: Double = 0.1, theta0: Double = 1.2, omega0: Double = 0.0, tMax: Double = 15.0): OdeTrajectory {
+    fun nonLinearPendulum(lengthM: Double = 1.0, damping: Double = 0.1, theta0: Double = 1.2, omega0: Double = 0.0, tMax: Double = 15.0, isCancelled: () -> Boolean = { false }): OdeTrajectory {
         require(lengthM > 0.0) { "Pendulum length must be positive" }
         val g = 9.80665
         return integrate(
             f = { _, s -> doubleArrayOf(s[1], -(g / lengthM) * sin(s[0]) - damping * s[1]) },
             initialState = doubleArrayOf(theta0, omega0),
             tMax = tMax,
-            variableNames = listOf("θ (angle rad)", "ω (angular vel)")
+            variableNames = listOf("θ (angle rad)", "ω (angular vel)"),
+            isCancelled = isCancelled
         )
     }
 
-    fun lorenzAttractor(sigma: Double = 10.0, rho: Double = 28.0, beta: Double = 8.0 / 3.0, tMax: Double = 25.0, x0: Double = 1.0): OdeTrajectory {
+    fun lorenzAttractor(sigma: Double = 10.0, rho: Double = 28.0, beta: Double = 8.0 / 3.0, tMax: Double = 25.0, x0: Double = 1.0, isCancelled: () -> Boolean = { false }): OdeTrajectory {
         return integrate(
             f = { _, s -> doubleArrayOf(
                 sigma * (s[1] - s[0]),
@@ -235,7 +245,8 @@ object OdeNumericalSimulator {
             ) },
             initialState = doubleArrayOf(x0, 1.0, 1.0),
             tMax = tMax,
-            variableNames = listOf("x", "y", "z")
+            variableNames = listOf("x", "y", "z"),
+            isCancelled = isCancelled
         )
     }
 }

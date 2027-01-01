@@ -111,7 +111,7 @@ object FastPlotEvaluator {
                 val funcDef = functions[expr.function]
                 if (funcDef != null && expr.arguments.size == funcDef.params.size) {
                     val evaluatedArgs = expr.arguments.map { evaluate(it, params, bindings, functions, depth + 1) }
-                    val localBindings = bindings + params + funcDef.params.zip(evaluatedArgs).toMap()
+                    val localBindings = bindings + funcDef.params.zip(evaluatedArgs).toMap()
                     evaluate(funcDef.body, emptyMap(), localBindings, functions, depth + 1)
                 } else if (expr.arguments.size == 1) {
                     val arg = evaluate(expr.arguments[0], params, bindings, functions, depth + 1)
@@ -263,8 +263,8 @@ object FastPlotEvaluator {
         val result = ArrayList<Pair<Double, Double>>(sampleCount + 1)
         for (i in 0..sampleCount) {
             val t = tMin + i * step
-            val x = evaluate(xExpr, mapOf(paramName to t), bindings, functions)
-            val y = evaluate(yExpr, mapOf(paramName to t), bindings, functions)
+            val x = evaluate(xExpr, mapOf(paramName to t), bindings, functions).let { if (it.isFinite()) it else Double.NaN }
+            val y = evaluate(yExpr, mapOf(paramName to t), bindings, functions).let { if (it.isFinite()) it else Double.NaN }
             result.add(x to y)
         }
         return result
@@ -285,8 +285,10 @@ object FastPlotEvaluator {
         range1: ClosedFloatingPointRange<Double> = -5.0..5.0,
         range2: ClosedFloatingPointRange<Double> = -5.0..5.0,
         steps: Int = 36,
-        bindings: Map<String, Double> = emptyMap()
+        bindings: Map<String, Double> = emptyMap(),
+        functions: Map<String, MathIntent.FunctionDef> = emptyMap()
     ): SurfaceGridData {
+        require(steps >= 2) { "steps must be >= 2" }
         val dx = (range1.endInclusive - range1.start) / (steps - 1)
         val dy = (range2.endInclusive - range2.start) / (steps - 1)
         val points = ArrayList<SurfacePoint3D>(steps * steps)
@@ -300,7 +302,7 @@ object FastPlotEvaluator {
             for (j in 0 until steps) {
                 val y = range2.start + j * dy
                 params[var2] = y
-                val rawZ = evaluate(expr, params, bindings)
+                val rawZ = evaluate(expr, params, bindings, functions)
                 val z = if (rawZ.isFinite()) rawZ.coerceIn(-50.0, 50.0) else 0.0
                 if (z < minZ) minZ = z
                 if (z > maxZ) maxZ = z
@@ -323,23 +325,23 @@ object FastPlotEvaluator {
         xRange: ClosedFloatingPointRange<Double> = -5.0..5.0,
         yRange: ClosedFloatingPointRange<Double> = -5.0..5.0,
         gridSize: Int = 15,
-        bindings: Map<String, Double> = emptyMap()
+        bindings: Map<String, Double> = emptyMap(),
+        functions: Map<String, MathIntent.FunctionDef> = emptyMap()
     ): List<VectorFieldPoint> {
+        require(gridSize >= 2) { "gridSize must be >= 2" }
         val dx = (xRange.endInclusive - xRange.start) / (gridSize - 1)
         val dy = (yRange.endInclusive - yRange.start) / (gridSize - 1)
         val result = ArrayList<VectorFieldPoint>(gridSize * gridSize)
-        val params = HashMap<String, Double>(4)
+        val params = HashMap<String, Double>(2)
 
         for (i in 0 until gridSize) {
             val x = xRange.start + i * dx
-            params["x"] = x
             params[xVar] = x
             for (j in 0 until gridSize) {
                 val y = yRange.start + j * dy
-                params["y"] = y
                 params[yVar] = y
-                val u = evaluate(pExpr, params, bindings).let { if (it.isFinite()) it else 0.0 }
-                val v = evaluate(qExpr, params, bindings).let { if (it.isFinite()) it else 0.0 }
+                val u = evaluate(pExpr, params, bindings, functions).let { if (it.isFinite()) it else 0.0 }
+                val v = evaluate(qExpr, params, bindings, functions).let { if (it.isFinite()) it else 0.0 }
                 val mag = kotlin.math.hypot(u, v)
                 result.add(VectorFieldPoint(x, y, u, v, mag))
             }

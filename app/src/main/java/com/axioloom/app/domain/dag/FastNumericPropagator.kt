@@ -1,8 +1,10 @@
 package com.axioloom.app.domain.dag
 
+import com.axioloom.app.domain.model.BlockStatus
 import com.axioloom.app.domain.model.EquationBlock
 import com.axioloom.app.domain.model.MathExpr
 import com.axioloom.app.domain.model.MathIntent
+import com.axioloom.app.domain.model.SymbolKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -52,21 +54,36 @@ object FastNumericPropagator {
         overrides: Map<String, Double>
     ): Map<UUID, FastNumericResult> = withContext(Dispatchers.Default) {
         val blockMap = blocks.associateBy { it.id }
+        val blockIdSet = blockMap.keys
         val bindings = mutableMapOf<String, Double>()
-        val functions = blocks.mapNotNull { it.intent as? MathIntent.FunctionDef }.associateBy { it.funcName }
+        val funcsByName = mutableMapOf<String, MutableList<MathIntent.FunctionDef>>()
+        for (b in blocks) {
+            val f = b.intent as? MathIntent.FunctionDef ?: continue
+            funcsByName.getOrPut(f.funcName) { mutableListOf() }.add(f)
+        }
+        val functions = funcsByName.filterValues { it.size == 1 }.mapValues { it.value.single() }
 
-        // 1. Seed initial bindings from existing graph scalar results or evaluate rhs numerically
-        graph.blocks.forEach { (id, blockState) ->
-            val assignment = blockState.intent as? MathIntent.Assignment
-            if (assignment != null) {
-                val numVal = blockState.result?.expression?.toDoubleOrNull()
-                if (numVal != null) {
-                    bindings[assignment.variableName] = numVal
-                } else {
-                    val evaluated = evaluateExpr(assignment.rhs, bindings, functions)
-                    if (!evaluated.isNaN()) {
-                        bindings[assignment.variableName] = evaluated
-                    }
+        // 0. Seed global physical constants first so user assignments may shadow them
+        graph.globalConstants.forEach { (name, expr) ->
+            val v = evaluateExpr(expr, emptyMap(), emptyMap())
+            if (v.isFinite()) bindings[name] = v
+        }
+
+        // 1. Seed initial bindings from unambiguous, non-error blocks present in the live block list
+        graph.symbolOwners.forEach { (key, ownerIds) ->
+            if (key.kind != SymbolKey.Kind.VALUE || ownerIds.size != 1) return@forEach
+            val ownerId = ownerIds.single()
+            if (ownerId !in blockIdSet) return@forEach
+            val blockState = graph.blocks[ownerId] ?: return@forEach
+            if (blockState.status is BlockStatus.Error) return@forEach
+            val assignment = blockState.intent as? MathIntent.Assignment ?: return@forEach
+            val numVal = blockState.result?.expression?.toDoubleOrNull()
+            if (numVal != null && numVal.isFinite()) {
+                bindings[assignment.variableName] = numVal
+            } else {
+                val evaluated = evaluateExpr(assignment.rhs, bindings, functions)
+                if (evaluated.isFinite()) {
+                    bindings[assignment.variableName] = evaluated
                 }
             }
         }
@@ -79,7 +96,6 @@ object FastNumericPropagator {
         // 3. Evaluate blocks in topological order
         val inDegree = mutableMapOf<UUID, Int>()
         val dependents = mutableMapOf<UUID, MutableList<UUID>>()
-        val blockIdSet = blocks.map { it.id }.toSet()
 
         for (id in blockIdSet) {
             inDegree[id] = 0
@@ -212,18 +228,16 @@ object FastNumericPropagator {
         }
         is MathExpr.Integral -> {
             if (expr.lower != null && expr.upper != null) {
-                val a = evaluateExpr(expr.lower, bindings, functions, depth)
-                val b = evaluateExpr(expr.upper, bindings, functions, depth)
-                if (a.isNaN() || b.isNaN() || a == b) {
-                    if (a == b) 0.0 else Double.NaN
-                } else {
-                    quadrature16(expr.body, expr.variable, a, b, bindings, functions, depth + 1)
-                }
+                val a = evaluateExpr(expr.lower, bindings, functions, depth + 1)
+                val b = evaluateExpr(expr.upper, bindings, functions, depth + 1)
+                if (!a.isFinite() || !b.isFinite()) Double.NaN
+                else if (a == b) 0.0
+                else quadrature16(expr.body, expr.variable, a, b, bindings, functions, depth + 1)
             } else Double.NaN
         }
         is MathExpr.Relational -> {
-            val l = evaluateExpr(expr.left, bindings, functions, depth)
-            val r = evaluateExpr(expr.right, bindings, functions, depth)
+            val l = evaluateExpr(expr.left, bindings, functions, depth + 1)
+            val r = evaluateExpr(expr.right, bindings, functions, depth + 1)
             if (l.isNaN() || r.isNaN()) Double.NaN else {
                 val holds = when (expr.op) {
                     MathExpr.RelOp.LT -> l < r
@@ -277,22 +291,23 @@ object FastNumericPropagator {
         is MathExpr.Derivative -> {
             val x0 = bindings[expr.variable]
             if (depth > 16 || expr.order < 1 || expr.order > 4 || x0 == null || !x0.isFinite()) Double.NaN else {
+                val mag = max(1.0, abs(x0))
                 when (expr.order) {
                     1 -> {
-                        val step = 1e-5
+                        val step = 1e-5 * mag
                         val y1 = evaluateExpr(expr.body, bindings + (expr.variable to x0 + step), functions, depth + 1)
                         val y0 = evaluateExpr(expr.body, bindings + (expr.variable to x0 - step), functions, depth + 1)
                         if (y1.isNaN() || y0.isNaN()) Double.NaN else (y1 - y0) / (2.0 * step)
                     }
                     2 -> {
-                        val step = 1e-3
+                        val step = 1e-3 * mag
                         val y1 = evaluateExpr(expr.body, bindings + (expr.variable to x0 + step), functions, depth + 1)
                         val ym = evaluateExpr(expr.body, bindings + (expr.variable to x0), functions, depth + 1)
                         val y0 = evaluateExpr(expr.body, bindings + (expr.variable to x0 - step), functions, depth + 1)
                         if (y1.isNaN() || ym.isNaN() || y0.isNaN()) Double.NaN else (y1 - 2.0 * ym + y0) / (step * step)
                     }
                     else -> {
-                        val step = 1e-2
+                        val step = 1e-2 * mag
                         val lowerOrder = expr.copy(order = expr.order - 1)
                         val d1 = evaluateExpr(lowerOrder, bindings + (expr.variable to x0 + step), functions, depth + 1)
                         val d0 = evaluateExpr(lowerOrder, bindings + (expr.variable to x0 - step), functions, depth + 1)
@@ -304,7 +319,10 @@ object FastNumericPropagator {
         is MathExpr.Sum -> {
             val rawLow = evaluateExpr(expr.lower, bindings, functions, depth + 1)
             val rawHigh = evaluateExpr(expr.upper, bindings, functions, depth + 1)
-            if (!rawLow.isFinite() || !rawHigh.isFinite()) Double.NaN else {
+            if (!rawLow.isFinite() || !rawHigh.isFinite() ||
+                rawLow !in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble() ||
+                rawHigh !in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()
+            ) Double.NaN else {
                 val low = rawLow.roundToInt()
                 val high = rawHigh.roundToInt()
                 if (low > high || high.toLong() - low.toLong() > 10_000L) Double.NaN else {
@@ -319,10 +337,12 @@ object FastNumericPropagator {
             }
         }
         is MathExpr.Limit -> {
-            val towardVal = evaluateExpr(expr.toward, bindings, functions, depth)
+            val towardVal = evaluateExpr(expr.toward, bindings, functions, depth + 1)
             if (towardVal.isNaN()) Double.NaN else if (!towardVal.isFinite()) {
-                val probe = if (towardVal > 0) 1e6 else -1e6
-                evaluateExpr(expr.body, bindings + (expr.variable to probe), functions, depth + 1)
+                val sign = if (towardVal > 0) 1.0 else -1.0
+                val p1 = evaluateExpr(expr.body, bindings + (expr.variable to sign * 1e6), functions, depth + 1)
+                val p2 = evaluateExpr(expr.body, bindings + (expr.variable to sign * 1e7), functions, depth + 1)
+                if (p1.isFinite() && p2.isFinite() && abs(p1 - p2) <= 1e-2 * max(1.0, max(abs(p1), abs(p2)))) p2 else Double.NaN
             } else {
                 val direct = evaluateExpr(expr.body, bindings + (expr.variable to towardVal), functions, depth + 1)
                 if (direct.isFinite()) direct else {
@@ -344,12 +364,11 @@ object FastNumericPropagator {
         is MathExpr.Divergence,
         is MathExpr.Curl -> Double.NaN
         is MathExpr.TaylorSeries -> Double.NaN
-        is MathExpr.DiscreteSequence -> {
-            if (expr.elements.isNotEmpty()) evaluateExpr(expr.elements[0], bindings, functions, depth + 1) else Double.NaN
-        }
+        is MathExpr.DiscreteSequence -> Double.NaN
         is MathExpr.IndexedSequence -> {
             val idx = evaluateExpr(expr.index, bindings, functions, depth + 1)
-            if (!idx.isFinite()) Double.NaN else bindings["${expr.name}_${idx.roundToInt()}"] ?: Double.NaN
+            if (!idx.isFinite() || idx !in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()) Double.NaN
+            else bindings["${expr.name}_${idx.roundToInt()}"] ?: Double.NaN
         }
         is MathExpr.DiscreteConvolution,
         is MathExpr.CircularConvolution,

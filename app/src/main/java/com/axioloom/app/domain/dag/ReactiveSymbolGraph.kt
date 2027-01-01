@@ -30,15 +30,17 @@ data class ReactiveGraphSnapshot(
     val globalConstants: Map<String, MathExpr> = emptyMap()
 ) {
     fun toBindingSnapshot(): BindingSnapshot {
-        val values = mutableMapOf<String, MathExpr>()
-        val funcs = mutableMapOf<String, MathIntent.FunctionDef>()
-        blocks.values.forEach { b ->
+        val values = linkedMapOf<String, MathExpr>()
+        values.putAll(globalConstants)
+        val funcs = linkedMapOf<String, MathIntent.FunctionDef>()
+        symbolOwners.forEach { (key, ids) ->
+            if (ids.size != 1) return@forEach
+            val b = blocks[ids.single()] ?: return@forEach
             if (b.status is BlockStatus.Error) return@forEach
-            val intent = b.intent
-            if (intent is MathIntent.Assignment) {
-                values[intent.variableName] = intent.rhs
-            } else if (intent is MathIntent.FunctionDef) {
-                funcs[intent.funcName] = intent
+            when (val intent = b.intent) {
+                is MathIntent.Assignment -> values[intent.variableName] = intent.rhs
+                is MathIntent.FunctionDef -> funcs[intent.funcName] = intent
+                else -> Unit
             }
         }
         return BindingSnapshot(values, funcs)
@@ -63,14 +65,14 @@ class ReactiveSymbolGraph(
     suspend fun upsert(
         blockId: UUID,
         intent: MathIntent,
-        transform: SymbolicTransform = transforms[blockId] ?: SymbolicTransform.AUTO
+        transform: SymbolicTransform? = null
     ): ReactiveGraphSnapshot = mutex.withLock {
         val snapIntents = LinkedHashMap(intents)
         val snapTransforms = LinkedHashMap(transforms)
         val snapOwners = owners
         val snapDeps = dependencies
         try {
-            transforms[blockId] = transform
+            transforms[blockId] = transform ?: transforms[blockId] ?: SymbolicTransform.AUTO
             val oldIntents = intents.toMap()
             val oldOwners = owners
             val oldDependencies = dependencies
@@ -79,9 +81,9 @@ class ReactiveSymbolGraph(
             rebuildGraph()
             val seeds = changedRoots(oldIntents, oldOwners, changedKeys, setOf(blockId))
             recompute(oldIntents, oldDependencies, seeds)
-        } catch (cancelled: CancellationException) {
+        } catch (t: Throwable) {
             intents = snapIntents; transforms = snapTransforms; owners = snapOwners; dependencies = snapDeps
-            throw cancelled
+            throw t
         }
     }
 
@@ -93,9 +95,9 @@ class ReactiveSymbolGraph(
             val oldIntents = intents.toMap()
             val oldDependencies = dependencies
             recompute(oldIntents, oldDependencies, setOf(blockId))
-        } catch (cancelled: CancellationException) {
+        } catch (t: Throwable) {
             transforms = snapTransforms
-            throw cancelled
+            throw t
         }
     }
 
@@ -121,9 +123,9 @@ class ReactiveSymbolGraph(
             rebuildGraph()
             val seeds = changedRoots(oldIntents, oldOwners, changedKeys, setOf(blockId))
             recompute(oldIntents, oldDependencies, seeds)
-        } catch (cancelled: CancellationException) {
+        } catch (t: Throwable) {
             intents = snapIntents; transforms = snapTransforms; owners = snapOwners; dependencies = snapDeps
-            throw cancelled
+            throw t
         }
     }
 
@@ -138,9 +140,9 @@ class ReactiveSymbolGraph(
             val oldDependencies = dependencies
             rebuildGraph()
             recompute(oldIntents, oldDependencies, intents.keys.toSet())
-        } catch (cancelled: CancellationException) {
+        } catch (t: Throwable) {
             mode = snapMode; owners = snapOwners; dependencies = snapDeps
-            throw cancelled
+            throw t
         }
     }
 
@@ -151,9 +153,9 @@ class ReactiveSymbolGraph(
             val oldIntents = intents.toMap()
             val oldDependencies = dependencies
             recompute(oldIntents, oldDependencies, intents.keys.toSet())
-        } catch (cancelled: CancellationException) {
+        } catch (t: Throwable) {
             globalConstants = snapConstants
-            throw cancelled
+            throw t
         }
     }
 

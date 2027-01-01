@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -202,7 +203,7 @@ fun MathWorkspaceScreen(
 
     val viewport = remember { ViewportState() }
     var selectedBlockId by remember { mutableStateOf<UUID?>(null) }
-    var manualBlock by remember { mutableStateOf<EquationBlock?>(null) }
+    var manualBlockId by remember { mutableStateOf<UUID?>(null) }
 
     var activeWorkbenchTab by remember { mutableStateOf(WorkbenchTab.INSPECTOR) }
     var plotSubTab by remember { mutableStateOf(PlotSubTab.CURVE_1D) }
@@ -281,19 +282,30 @@ fun MathWorkspaceScreen(
         if (selectedBlockId != null && workspace.blocks.none { it.id == selectedBlockId }) {
             selectedBlockId = null
         }
+        if (manualBlockId != null && workspace.blocks.none { it.id == manualBlockId }) {
+            manualBlockId = null
+        }
     }
 
     val selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
+    val manualBlock = workspace.blocks.firstOrNull { it.id == manualBlockId }
     val activeFunctionDef = (selectedBlock?.intent as? MathIntent.FunctionDef)
         ?: workspace.blocks.mapNotNull { it.intent as? MathIntent.FunctionDef }.firstOrNull()
 
     LaunchedEffect(Unit) {
-        com.axioloom.app.StartupLogger.logStage(context, com.axioloom.app.StartupLogger.STAGE_READY)
+        withContext(Dispatchers.IO) {
+            com.axioloom.app.StartupLogger.logStage(context, com.axioloom.app.StartupLogger.STAGE_READY)
+        }
     }
 
     val resolvedTargetBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
         ?: workspace.blocks.firstOrNull { it.intent != null }
 
+    var derivationError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(resolvedTargetBlock?.id) {
+        derivationSteps = emptyList()
+        derivationError = null
+    }
     LaunchedEffect(
         activeWorkbenchTab,
         resolvedTargetBlock?.id,
@@ -307,13 +319,20 @@ fun MathWorkspaceScreen(
             val targetId = resolvedTargetBlock?.id
             if (targetId != null) {
                 isDerivationLoading = true
+                derivationError = null
                 try {
                     derivationSteps = viewModel.getDerivationSteps(targetId)
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    derivationSteps = emptyList()
+                    derivationError = e.message ?: "Failed to derive steps"
                 } finally {
                     isDerivationLoading = false
                 }
             } else {
                 derivationSteps = emptyList()
+                derivationError = null
                 isDerivationLoading = false
             }
         } else {
@@ -329,7 +348,7 @@ fun MathWorkspaceScreen(
         }
         if (hit != null) {
             selectedBlockId = hit.id
-            manualBlock = hit
+            manualBlockId = hit.id
         }
     }
 
@@ -402,9 +421,8 @@ fun MathWorkspaceScreen(
                     DropdownMenu(
                         expanded = showNotebookMenu,
                         onDismissRequest = { showNotebookMenu = false },
-                        modifier = Modifier
-                            .background(colors.bgElevated)
-                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(UmbraRadii.Sm))
+                        containerColor = colors.bgElevated,
+                        modifier = Modifier.border(1.dp, colors.borderSubtle, RoundedCornerShape(UmbraRadii.Sm))
                     ) {
                         pages.forEach { page ->
                             val isActivePage = page.id == currentPage?.id
@@ -477,7 +495,9 @@ fun MathWorkspaceScreen(
 
             // Right Controls: Mode Pill, CAS Toggle, Undo/Redo icons, Overflow
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -525,9 +545,8 @@ fun MathWorkspaceScreen(
                     DropdownMenu(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
-                        modifier = Modifier
-                            .background(colors.bgElevated)
-                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(UmbraRadii.Sm))
+                        containerColor = colors.bgElevated,
+                        modifier = Modifier.border(1.dp, colors.borderSubtle, RoundedCornerShape(UmbraRadii.Sm))
                     ) {
                         DropdownMenuItem(
                             text = { Text("Import Image (OCR)", color = colors.accentAmber, fontSize = 13.sp) },
@@ -687,23 +706,37 @@ fun MathWorkspaceScreen(
         // -----------------------------------------------------------------
         // 3. Adaptive Workspace: Tablet Split / Mobile Canvas + Pull-Up Drawer
         // -----------------------------------------------------------------
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val isTablet = maxWidth >= 720.dp
-
-            val canvasPane: @Composable (Modifier) -> Unit = { paneModifier ->
+        val movableCanvasState = androidx.compose.runtime.rememberUpdatedState(
+            Triple(workspace, graph, selectedBlockId)
+        )
+        val movableOverlaysState = androidx.compose.runtime.rememberUpdatedState(
+            Triple(fastNumericOverrides, toolMode, telemetry)
+        )
+        val movableMenusState = androidx.compose.runtime.rememberUpdatedState(
+            listOf(showRadialMenu, showTelemetryHud)
+        )
+        val movableRadialPosState = androidx.compose.runtime.rememberUpdatedState(
+            radialScreenPos to radialWorldPos
+        )
+        val sharedCanvas = remember {
+            movableContentOf {
+                val (ws, gr, selId) = movableCanvasState.value
+                val (fastOv, tMode, tel) = movableOverlaysState.value
+                val menus = movableMenusState.value
+                val (radScreen, radWorld) = movableRadialPosState.value
                 WorkspaceCanvasPane(
-                    modifier = paneModifier,
-                    workspace = workspace,
-                    graph = graph,
+                    modifier = Modifier.fillMaxSize(),
+                    workspace = ws,
+                    graph = gr,
                     viewport = viewport,
-                    toolMode = toolMode,
-                    selectedBlockId = selectedBlockId,
-                    fastNumericOverrides = fastNumericOverrides,
-                    showRadialMenu = showRadialMenu,
-                    radialScreenPos = radialScreenPos,
-                    radialWorldPos = radialWorldPos,
-                    showTelemetryHud = showTelemetryHud,
-                    telemetry = telemetry,
+                    toolMode = tMode,
+                    selectedBlockId = selId,
+                    fastNumericOverrides = fastOv,
+                    showRadialMenu = menus[0],
+                    radialScreenPos = radScreen,
+                    radialWorldPos = radWorld,
+                    showTelemetryHud = menus[1],
+                    telemetry = tel,
                     onSelectBlock = { selectedBlockId = it },
                     onMoveBlock = viewModel::moveBlock,
                     onStartMoveBlock = viewModel::recordMoveBlockUndo,
@@ -727,10 +760,16 @@ fun MathWorkspaceScreen(
                     onDismissRadial = { showRadialMenu = false }
                 )
             }
+        }
+
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val isTablet = maxWidth >= 720.dp
+            val drawerMax = (maxHeight * 0.58f).coerceIn(140.dp, 440.dp)
+            val drawerMin = drawerMax.coerceAtMost(240.dp)
 
             if (isTablet) {
                 Row(Modifier.fillMaxSize()) {
-                    canvasPane(Modifier.weight(0.65f).fillMaxHeight())
+                    Box(Modifier.weight(0.65f).fillMaxHeight()) { sharedCanvas() }
                     Box(
                         Modifier
                             .width(1.dp)
@@ -752,6 +791,7 @@ fun MathWorkspaceScreen(
                             boundValues = boundValues,
                             activeFunctionDef = activeFunctionDef,
                             derivationSteps = derivationSteps,
+                            derivationError = derivationError,
                             isDerivationLoading = isDerivationLoading,
                             activeTab = activeWorkbenchTab,
                             onTabSelected = { activeWorkbenchTab = it },
@@ -766,7 +806,7 @@ fun MathWorkspaceScreen(
                             },
                             onManualBlock = {
                                 selectedBlockId = it.id
-                                manualBlock = it
+                                manualBlockId = it.id
                             },
                             onToggleDisplayMode = viewModel::toggleBlockDisplayMode,
                             onSetTransform = viewModel::setBlockTransform,
@@ -781,7 +821,7 @@ fun MathWorkspaceScreen(
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    canvasPane(Modifier.weight(1f).fillMaxWidth())
+                    Box(Modifier.weight(1f).fillMaxWidth()) { sharedCanvas() }
                     UmbraHorizontalRule()
 
                     // Mobile Bottom Workbench Drawer
@@ -794,6 +834,9 @@ fun MathWorkspaceScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(40.dp)
+                                .semantics {
+                                    contentDescription = if (isRibbonExpanded) "Collapse workbench" else "Expand workbench"
+                                }
                                 .clickable(role = Role.Button) { isRibbonExpanded = !isRibbonExpanded }
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -818,17 +861,26 @@ fun MathWorkspaceScreen(
                                 )
                             }
 
-                            UmbraActionButton(
-                                label = if (isRibbonExpanded) "Collapse" else "Expand",
-                                onClick = { isRibbonExpanded = !isRibbonExpanded },
-                                variant = if (isRibbonExpanded) UmbraButtonVariant.NEUTRAL else UmbraButtonVariant.PRIMARY,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                leadingIcon = { tint ->
-                                    if (isRibbonExpanded) ChevronDownIcon(size = 10.dp, tint = tint)
-                                    else ChevronUpIcon(size = 10.dp, tint = tint)
-                                },
-                                modifier = Modifier.height(26.dp)
-                            )
+                            val pillShape = RoundedCornerShape(UmbraRadii.Sm)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .height(26.dp)
+                                    .background(if (isRibbonExpanded) colors.bgSurface else colors.bgActiveAmber, pillShape)
+                                    .border(1.dp, if (isRibbonExpanded) colors.borderSubtle else colors.borderAmber, pillShape)
+                                    .padding(horizontal = 10.dp)
+                            ) {
+                                val badgeTint = if (isRibbonExpanded) colors.textPrimary else colors.accentAmber
+                                if (isRibbonExpanded) ChevronDownIcon(size = 10.dp, tint = badgeTint)
+                                else ChevronUpIcon(size = 10.dp, tint = badgeTint)
+                                Text(
+                                    text = if (isRibbonExpanded) "Collapse" else "Expand",
+                                    color = badgeTint,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
 
                         // Collapsed quick tab strip
@@ -865,7 +917,7 @@ fun MathWorkspaceScreen(
                             }
                         }
 
-                        // Expanded workbench panel
+                        // Expanded workbench panel (height scales with viewport)
                         AnimatedVisibility(
                             visible = isRibbonExpanded,
                             enter = expandVertically(UmbraMotion.enterSpec(reducedMotion)) + fadeIn(UmbraMotion.enterSpec(reducedMotion)),
@@ -876,7 +928,7 @@ fun MathWorkspaceScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 300.dp, max = 440.dp)
+                                        .heightIn(min = drawerMin, max = drawerMax)
                                 ) {
                                     EngineeringWorkbenchPanel(
                                         workspace = workspace,
@@ -887,6 +939,7 @@ fun MathWorkspaceScreen(
                                         boundValues = boundValues,
                                         activeFunctionDef = activeFunctionDef,
                                         derivationSteps = derivationSteps,
+                                        derivationError = derivationError,
                                         isDerivationLoading = isDerivationLoading,
                                         activeTab = activeWorkbenchTab,
                                         onTabSelected = { activeWorkbenchTab = it },
@@ -901,7 +954,7 @@ fun MathWorkspaceScreen(
                                         },
                                         onManualBlock = {
                                             selectedBlockId = it.id
-                                            manualBlock = it
+                                            manualBlockId = it.id
                                         },
                                         onToggleDisplayMode = viewModel::toggleBlockDisplayMode,
                                         onSetTransform = viewModel::setBlockTransform,
@@ -1034,10 +1087,10 @@ fun MathWorkspaceScreen(
     manualBlock?.let { block ->
         ManualLatexDialog(
             block = block,
-            onDismiss = { manualBlock = null },
+            onDismiss = { manualBlockId = null },
             onSubmit = { manualLatex ->
                 val accepted = viewModel.injectManualLatex(block.ticket, manualLatex)
-                if (accepted) manualBlock = null
+                if (accepted) manualBlockId = null
                 accepted
             }
         )
@@ -1172,7 +1225,7 @@ private fun WorkspaceCanvasPane(
         UmbraRegistrationBrackets(
             armLength = 10.dp,
             color = colors.gridCrosshair.copy(alpha = 0.65f),
-            modifier = Modifier.padding(6.dp)
+            modifier = Modifier.fillMaxSize().padding(6.dp)
         )
 
         // Architectural empty-state guidance when canvas has no strokes
@@ -1218,6 +1271,7 @@ private fun EngineeringWorkbenchPanel(
     boundValues: Map<String, Double>,
     activeFunctionDef: MathIntent.FunctionDef?,
     derivationSteps: List<DerivationStep>,
+    derivationError: String?,
     isDerivationLoading: Boolean,
     activeTab: WorkbenchTab,
     onTabSelected: (WorkbenchTab) -> Unit,
@@ -1346,6 +1400,7 @@ private fun EngineeringWorkbenchPanel(
                         StepsTabContent(
                             selectedBlock = resolvedTarget,
                             steps = derivationSteps,
+                            errorMessage = derivationError,
                             isLoading = isDerivationLoading
                         )
                     }
@@ -1354,12 +1409,18 @@ private fun EngineeringWorkbenchPanel(
                             when (plotSubTab) {
                                 PlotSubTab.CURVE_1D -> {
                                     if (activeFunctionDef != null) {
-                                        FunctionPlotCard(
-                                            functionDef = activeFunctionDef,
-                                            boundValues = boundValues,
-                                            allFunctions = workspace.blocks.mapNotNull { it.intent as? MathIntent.FunctionDef },
-                                            onDismiss = { onTabSelected(WorkbenchTab.INSPECTOR) }
-                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            FunctionPlotCard(
+                                                functionDef = activeFunctionDef,
+                                                boundValues = boundValues,
+                                                allFunctions = workspace.blocks.mapNotNull { it.intent as? MathIntent.FunctionDef },
+                                                onDismiss = { onTabSelected(WorkbenchTab.INSPECTOR) }
+                                            )
+                                        }
                                     } else {
                                         UmbraEmptyState(
                                             primaryMessage = "Define f(x) = ... on the canvas",
@@ -1390,6 +1451,7 @@ private fun EngineeringWorkbenchPanel(
 private fun StepsTabContent(
     selectedBlock: EquationBlock?,
     steps: List<DerivationStep>,
+    errorMessage: String? = null,
     isLoading: Boolean
 ) {
     val colors = UmbraTheme.colors
@@ -1419,6 +1481,20 @@ private fun StepsTabContent(
                     text = "COMPUTING DERIVATION...",
                     color = colors.accentAmberDim,
                     style = UmbraTextStyles.Telemetry
+                )
+            }
+        } else if (!errorMessage.isNullOrBlank()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                AlertIcon(size = 18.dp, tint = colors.accentDanger)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = errorMessage,
+                    color = colors.accentDanger,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
         } else if (steps.isEmpty()) {
@@ -1504,122 +1580,126 @@ private fun InspectorTabContent(
     onSynthesizeMatrix: () -> Unit = {}
 ) {
     val colors = UmbraTheme.colors
-    Column(Modifier.fillMaxSize()) {
-        // Workspace synthesis actions
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (workspace.blocks.size >= 2) {
+    val selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        item(key = "workspace_actions") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (workspace.blocks.size >= 2) {
+                    UmbraActionButton(
+                        label = "Group as System",
+                        variant = UmbraButtonVariant.PRIMARY,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        onClick = {
+                            val idsToGroup = if (selectedBlockId != null) {
+                                listOf(selectedBlockId) + workspace.blocks.filter { it.id != selectedBlockId }.map { it.id }
+                            } else {
+                                workspace.blocks.map { it.id }
+                            }
+                            onGroupAsSystem(idsToGroup)
+                        },
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
                 UmbraActionButton(
-                    label = "Group as System",
-                    variant = UmbraButtonVariant.PRIMARY,
+                    label = "Synthesize Matrix",
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    onClick = {
-                        val idsToGroup = if (selectedBlockId != null) {
-                            listOf(selectedBlockId) + workspace.blocks.filter { it.id != selectedBlockId }.map { it.id }
-                        } else {
-                            workspace.blocks.map { it.id }
-                        }
-                        onGroupAsSystem(idsToGroup)
-                    },
+                    onClick = onSynthesizeMatrix,
                     modifier = Modifier.height(28.dp)
                 )
             }
-            UmbraActionButton(
-                label = "Synthesize Matrix",
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                onClick = onSynthesizeMatrix,
-                modifier = Modifier.height(28.dp)
-            )
         }
 
-        val selectedBlock = workspace.blocks.firstOrNull { it.id == selectedBlockId }
         if (selectedBlock != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val assignment = selectedBlock.intent as? MathIntent.Assignment
-                val scalarVal = if (assignment != null) {
-                    graph.blocks[selectedBlock.id]?.result?.expression?.toDoubleOrNull()
-                        ?: (assignment.rhs as? MathExpr.Number)?.value?.toDoubleOrNull()
-                } else null
-
-                if (assignment != null && scalarVal != null) {
-                    androidx.compose.runtime.key(selectedBlock.id, assignment.variableName) {
-                        ParameterSliderPill(
-                            variableName = assignment.variableName,
-                            initialValue = scalarVal,
-                            onValueChange = { newVal -> onParameterScrub(assignment.variableName, newVal) },
-                            onValueChangeFinished = { newVal -> onParameterRelease(selectedBlock.id, assignment.variableName, newVal) }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "BLOCK  /  ${selectedBlock.id.toString().take(8).uppercase()}",
-                        style = UmbraTextStyles.Telemetry,
-                        color = colors.accentAmber
-                    )
-                    UmbraChip(
-                        label = if (selectedBlock.displayMode == BlockDisplayMode.TYPESET) "Typeset" else "Handwritten",
-                        isSelected = selectedBlock.displayMode == BlockDisplayMode.TYPESET,
-                        onClick = { onToggleDisplayMode(selectedBlock.id) }
-                    )
-                }
-
-                Row(
+            item(key = "selected_controls_${selectedBlock.id}") {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SymbolicTransform.values().forEach { xform ->
-                        val label = when (xform) {
-                            SymbolicTransform.AUTO -> "Auto"
-                            SymbolicTransform.SIMPLIFY -> "Simplify"
-                            SymbolicTransform.FACTOR -> "Factor"
-                            SymbolicTransform.EXPAND -> "Expand"
-                            SymbolicTransform.PARTIAL_FRACTIONS -> "Apart"
-                            SymbolicTransform.TOGETHER -> "Together"
-                            SymbolicTransform.TRIG_EXPAND -> "TrigExpand"
-                            SymbolicTransform.TRIG_REDUCE -> "TrigReduce"
-                            SymbolicTransform.TAYLOR_SERIES -> "Taylor (deg 5)"
+                    val assignment = selectedBlock.intent as? MathIntent.Assignment
+                    val scalarVal = if (assignment != null) {
+                        graph.blocks[selectedBlock.id]?.result?.expression?.toDoubleOrNull()
+                            ?: (assignment.rhs as? MathExpr.Number)?.value?.toDoubleOrNull()
+                    } else null
+
+                    if (assignment != null && scalarVal != null) {
+                        androidx.compose.runtime.key(selectedBlock.id, assignment.variableName) {
+                            ParameterSliderPill(
+                                variableName = assignment.variableName,
+                                initialValue = scalarVal,
+                                onValueChange = { newVal -> onParameterScrub(assignment.variableName, newVal) },
+                                onValueChangeFinished = { newVal -> onParameterRelease(selectedBlock.id, assignment.variableName, newVal) }
+                            )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "BLOCK  /  ${selectedBlock.id.toString().take(8).uppercase()}",
+                            style = UmbraTextStyles.Telemetry,
+                            color = colors.accentAmber
+                        )
                         UmbraChip(
-                            label = label,
-                            isSelected = selectedBlock.transform == xform,
-                            onClick = { onSetTransform(selectedBlock.id, xform) }
+                            label = if (selectedBlock.displayMode == BlockDisplayMode.TYPESET) "Typeset" else "Handwritten",
+                            isSelected = selectedBlock.displayMode == BlockDisplayMode.TYPESET,
+                            onClick = { onToggleDisplayMode(selectedBlock.id) }
                         )
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SymbolicTransform.values().forEach { xform ->
+                            val label = when (xform) {
+                                SymbolicTransform.AUTO -> "Auto"
+                                SymbolicTransform.SIMPLIFY -> "Simplify"
+                                SymbolicTransform.FACTOR -> "Factor"
+                                SymbolicTransform.EXPAND -> "Expand"
+                                SymbolicTransform.PARTIAL_FRACTIONS -> "Apart"
+                                SymbolicTransform.TOGETHER -> "Together"
+                                SymbolicTransform.TRIG_EXPAND -> "TrigExpand"
+                                SymbolicTransform.TRIG_REDUCE -> "TrigReduce"
+                                SymbolicTransform.TAYLOR_SERIES -> "Taylor (deg 5)"
+                            }
+                            UmbraChip(
+                                label = label,
+                                isSelected = selectedBlock.transform == xform,
+                                onClick = { onSetTransform(selectedBlock.id, xform) }
+                            )
+                        }
+                    }
+                    UmbraHorizontalRule(Modifier.padding(top = 4.dp))
                 }
             }
-            UmbraHorizontalRule(Modifier.padding(bottom = 8.dp))
         }
 
         if (workspace.blocks.isEmpty()) {
-            UmbraEmptyState(
-                primaryMessage = "No blocks recognized yet",
-                secondaryMessage = "Double-tap a block to toggle Typeset rendering",
-                modifier = Modifier.fillMaxSize()
-            )
+            item(key = "empty_state") {
+                UmbraEmptyState(
+                    primaryMessage = "No blocks recognized yet",
+                    secondaryMessage = "Double-tap a block to toggle Typeset rendering",
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)
+                )
+            }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(workspace.blocks, key = { it.id.toString() }) { block ->
+            items(workspace.blocks, key = { it.id.toString() }) { block ->
                     val graphBlock = graph.blocks[block.id]
                     val status = graphBlock?.status ?: block.status
                     val result = graphBlock?.result ?: block.result
@@ -1799,7 +1879,6 @@ private fun InspectorTabContent(
             }
         }
     }
-}
 
 @Composable
 private fun ManualLatexDialog(
@@ -2076,12 +2155,12 @@ private fun HandwritingCalibrationDialog(
                             Text(proto.label, style = UmbraTextStyles.Readout.copy(fontSize = 11.sp), color = colors.textPrimary)
                             Box(
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(28.dp)
                                     .semantics { contentDescription = "Delete prototype ${proto.label}" }
                                     .clickable(role = Role.Button) { onDeletePrototype(proto) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                CloseIcon(size = 9.dp, tint = colors.accentDanger)
+                                CloseIcon(size = 10.dp, tint = colors.accentDanger)
                             }
                         }
                     }
@@ -2180,7 +2259,7 @@ private fun HandwritingCalibrationDialog(
                         }
                     }
                 }
-                UmbraRegistrationBrackets(color = colors.gridCrosshair)
+                UmbraRegistrationBrackets(color = colors.gridCrosshair, modifier = Modifier.fillMaxSize())
             }
 
             Row(

@@ -81,13 +81,14 @@ object PdfExporter {
                     var totalBounds = sortedBlocks.first().bounds
                     for (b in sortedBlocks) {
                         totalBounds = totalBounds.unionBounds(b.bounds)
-                        val res = (graph.blocks[b.id]?.result ?: b.result)?.latex
+                        val res = (if (b.id in graph.blocks) graph.blocks[b.id]?.result else b.result)?.latex
                         if (!res.isNullOrBlank()) {
                             val anchor = b.resultAnchorPoint
                             val left = (anchor?.x ?: b.bounds.right) + 12f
-                            val estW = max(120f, res.length * 14f)
+                            val th = b.medianStrokeHeight.coerceAtLeast(24f)
+                            val estW = max(120f, res.length * max(14f, th * 0.65f))
                             val cy = anchor?.y ?: (b.bounds.top + b.bounds.bottom) / 2f
-                            val halfH = max(20f, b.medianStrokeHeight * 0.75f)
+                            val halfH = max(24f, th * 1.5f)
                             totalBounds = totalBounds.unionBounds(
                                 androidx.compose.ui.geometry.Rect(left, cy - halfH, left + estW, cy + halfH)
                             )
@@ -99,7 +100,7 @@ object PdfExporter {
 
                     val scaleX = availableWidth / max(100f, totalBounds.width)
                     val scaleY = availableHeight / max(100f, totalBounds.height)
-                    val scale = min(scaleX, scaleY).coerceIn(0.05f, 2.5f)
+                    val scale = min(scaleX, scaleY).coerceAtMost(2.5f)
 
                     val offsetX = MARGIN_PT - totalBounds.left * scale
                     val offsetY = (MARGIN_PT + 50f) - totalBounds.top * scale
@@ -149,8 +150,7 @@ object PdfExporter {
                             }
 
                             // Render CAS Result
-                            val graphBlock = graph.blocks[block.id]
-                            val result = graphBlock?.result ?: block.result
+                            val result = if (block.id in graph.blocks) graph.blocks[block.id]?.result else block.result
                             val resultLatex = result?.latex
                             if (!resultLatex.isNullOrBlank()) {
                                 val anchor = block.resultAnchorPoint
