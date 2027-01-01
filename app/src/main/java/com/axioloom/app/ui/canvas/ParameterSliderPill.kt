@@ -84,10 +84,13 @@ fun ParameterSliderPill(
         mutableFloatStateOf(initialValue.toFloat().coerceIn(rangeMin, rangeMax))
     }
     var isPlaying by remember(variableName) { mutableStateOf(false) }
+    var hasModified by remember(variableName, initialValue) { mutableStateOf(false) }
 
     androidx.compose.runtime.DisposableEffect(variableName) {
         onDispose {
-            currentOnValueChangeFinished(sliderValue.toDouble())
+            if (hasModified) {
+                currentOnValueChangeFinished(sliderValue.toDouble())
+            }
         }
     }
 
@@ -107,6 +110,7 @@ fun ParameterSliderPill(
                 forward = true
             }
             sliderValue = next
+            hasModified = true
             currentOnValueChange(next.toDouble())
             kotlinx.coroutines.delay(16L) // ~60fps frame pace
         }
@@ -167,10 +171,13 @@ fun ParameterSliderPill(
                 onValueChange = { newVal ->
                     if (isPlaying) isPlaying = false
                     sliderValue = newVal
+                    hasModified = true
                     currentOnValueChange(newVal.toDouble())
                 },
                 onValueChangeFinished = {
-                    currentOnValueChangeFinished(sliderValue.toDouble())
+                    if (hasModified) {
+                        currentOnValueChangeFinished(sliderValue.toDouble())
+                    }
                 },
                 valueRange = rangeMin..rangeMax,
                 colors = SliderDefaults.colors(

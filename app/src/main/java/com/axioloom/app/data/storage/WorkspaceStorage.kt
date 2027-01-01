@@ -91,10 +91,9 @@ class WorkspaceStorage(private val context: Context) {
 
         try {
             tmpFile.writeText(root.toString(), Charsets.UTF_8)
-            if (workspaceFile.exists()) {
-                workspaceFile.delete()
+            if (!tmpFile.renameTo(workspaceFile)) {
+                tmpFile.copyTo(workspaceFile, overwrite = true)
             }
-            tmpFile.renameTo(workspaceFile)
         } finally {
             if (tmpFile.exists()) {
                 tmpFile.delete()
@@ -219,7 +218,7 @@ class WorkspaceStorage(private val context: Context) {
                         }
                         intent = transpiled.intent
                         cleanLatex = transpiled.cleanLatex
-                        graph.upsert(id, transpiled.intent)
+                        graph.upsert(id, transpiled.intent, transform)
                     } catch (_: Exception) {
                         // Keep block as Dirty if parse fails
                     }

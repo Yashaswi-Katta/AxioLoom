@@ -129,6 +129,9 @@ class SpatialStructureSynthesizer(
             for (right in rightBrackets) {
                 if (left.stroke.id == right.stroke.id) continue
                 if (left.bounds.left >= right.bounds.left) continue
+                val leftIsDet = left.kind == BracketKind.DETERMINANT_BAR
+                val rightIsDet = right.kind == BracketKind.DETERMINANT_BAR
+                if (leftIsDet != rightIsDet) continue
 
                 // Check vertical alignment overlap
                 val topMax = max(left.bounds.top, right.bounds.top)
@@ -212,12 +215,10 @@ class SpatialStructureSynthesizer(
         // 2. Sort each row left-to-right
         val grid = rows.map { row -> row.sortedBy { (it.bounds.left + it.bounds.right) / 2f } }
 
-        // Must form at least a 1x2 or 2x1 grid
+        // Must form a valid rectangular grid
+        if (grid.isEmpty()) return emptyList()
         val expectedCols = grid.first().size
-        if (expectedCols > 0 && grid.all { it.size == expectedCols }) {
-            return grid
-        }
-        return grid
+        return if (expectedCols > 0 && grid.all { it.size == expectedCols }) grid else emptyList()
     }
 
     /**

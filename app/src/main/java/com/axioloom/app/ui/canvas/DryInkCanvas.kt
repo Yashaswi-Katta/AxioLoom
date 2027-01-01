@@ -177,7 +177,7 @@ fun DryInkCanvas(
                     val fastOverride = fastNumericOverrides[block.id]
                     val rawResult = result?.latex
                     val resultLatex = when {
-                        fastOverride != null -> "= ${fastOverride.formattedPreview}"
+                        fastOverride != null -> if (block.resultAnchorPoint == null) "= ${fastOverride.formattedPreview}" else fastOverride.formattedPreview
                         rawResult != null -> {
                             if (block.resultAnchorPoint == null && !rawResult.trimStart().startsWith("=") &&
                                 (block.intent is MathIntent.EvaluationQuery || block.intent == null)

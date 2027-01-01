@@ -189,8 +189,9 @@ class NotebookRepository(private val context: Context) {
 
         try {
             tmp.writeText(root.toString(), Charsets.UTF_8)
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+            }
         } finally {
             if (tmp.exists()) tmp.delete()
         }
@@ -413,8 +414,9 @@ class NotebookRepository(private val context: Context) {
         val tmp = File(notebooksDir, "notebooks_index.json.tmp")
         try {
             tmp.writeText(root.toString(), Charsets.UTF_8)
-            if (indexFile.exists()) indexFile.delete()
-            tmp.renameTo(indexFile)
+            if (!tmp.renameTo(indexFile)) {
+                tmp.copyTo(indexFile, overwrite = true)
+            }
         } finally {
             if (tmp.exists()) tmp.delete()
         }

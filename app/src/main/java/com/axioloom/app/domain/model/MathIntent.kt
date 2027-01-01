@@ -299,7 +299,15 @@ object SymjaCompiler {
                     }
                 }
                 is MathExpr.Symbol -> {
-                    if (expr.name == depVar) depCall else (locals[expr.name] ?: symbol(expr.name))
+                    when {
+                        expr.name == depVar -> depCall
+                        expr.name == indepVar -> locals[expr.name] ?: symbol(expr.name)
+                        expr.name in locals -> locals.getValue(expr.name)
+                        bindings.values[expr.name] != null -> expand(SymbolKey(expr.name)) {
+                            renderOde(bindings.values.getValue(expr.name), depVar, indepVar, depCall, emptyMap())
+                        }
+                        else -> symbol(expr.name)
+                    }
                 }
                 is MathExpr.Binary -> {
                     "(${renderOde(expr.left, depVar, indepVar, depCall, locals)}${expr.op.syntax}${renderOde(expr.right, depVar, indepVar, depCall, locals)})"
@@ -319,7 +327,7 @@ object SymjaCompiler {
                         val inlinedLocals = definition.params.zip(renderedArgs).toMap()
                         renderOde(definition.body, depVar, indepVar, depCall, inlinedLocals)
                     } else {
-                        val sym = locals[expr.function] ?: symbol(expr.function)
+                        val sym = locals[expr.function] ?: function(expr.function)
                         "$sym(${renderedArgs.joinToString(",")})"
                     }
                 }

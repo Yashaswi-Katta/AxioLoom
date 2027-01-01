@@ -110,7 +110,9 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             // Symja Eigenvectors returns vectors as rows, so transpose to get modal matrix P
             val pCmd = "Transpose($eigVecsRaw)"
             val pDet = cas.evalRaw("Det($pCmd)")
-            if (pDet != "0") {
+            val pDetVal = cas.evalRaw("N($pDet)").replace("*10^", "e").replace("*10**", "e").trim().toDoubleOrNull()
+            val isSingular = pDet == "0" || pDet == "0.0" || (pDetVal != null && kotlin.math.abs(pDetVal) < 1e-10)
+            if (!isSingular) {
                 isDiag = true
                 modalP = cas.evalCommandToLatex(pCmd, aliases)
                 diagD = cas.evalCommandToLatex("DiagonalMatrix($eigRaw)", aliases)
@@ -119,8 +121,6 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
         }
 
         // 5. Cayley-Hamilton Verification: p(A) == 0
-        // Substitute A into characteristic polynomial
-        val zeroMatrixRaw = cas.evalRaw("ConstantArray(0, {$dimension, $dimension})")
         val (chEquation, chVerified, chInverse) = verifyCayleyHamilton(symjaMatrix, polyRaw, dimension, detLatex)
 
         val steps = mutableListOf<String>()
@@ -242,8 +242,10 @@ class MatrixAnalyzer(private val cas: OfflineCasEngine) {
             val chEq = if (eqParts.isNotEmpty()) eqParts.joinToString(" ") else "p(A)"
 
             val c0Str = coeffs.firstOrNull()?.trim() ?: "0"
-            val c0Val = c0Str.toDoubleOrNull()
-            val chInv = if (c0Val != null && c0Val != 0.0 && detLatex != "0") {
+            val c0NumRaw = cas.evalRaw("N($c0Str)").replace("*10^", "e").replace("*10**", "e").trim()
+            val c0Val = c0NumRaw.toDoubleOrNull()
+            val detIsZero = detLatex == "0" || detLatex == "0.0"
+            val chInv = if (c0Val != null && kotlin.math.abs(c0Val) > 1e-12 && !detIsZero) {
                 val invParts = mutableListOf<String>()
                 for (k in (1 until coeffs.size).reversed()) {
                     val c = coeffs[k].trim()

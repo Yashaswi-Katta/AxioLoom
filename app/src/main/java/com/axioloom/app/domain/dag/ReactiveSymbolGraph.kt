@@ -32,6 +32,7 @@ data class ReactiveGraphSnapshot(
         val values = mutableMapOf<String, MathExpr>()
         val funcs = mutableMapOf<String, MathIntent.FunctionDef>()
         blocks.values.forEach { b ->
+            if (b.status is BlockStatus.Error) return@forEach
             val intent = b.intent
             if (intent is MathIntent.Assignment) {
                 values[intent.variableName] = intent.rhs
@@ -189,15 +190,15 @@ class ReactiveSymbolGraph(
                 continue
             }
             val bindings = makeBindings(id, blocks)
+            val transform = transforms[id] ?: SymbolicTransform.AUTO
             try {
-                val transform = transforms[id] ?: SymbolicTransform.AUTO
                 val result = cas.evaluate(intents.getValue(id), bindings, mode, transform)
                 blocks[id] = blocks.getValue(id).copy(status = BlockStatus.Ready, result = result, transform = transform)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 blocks[id] = blocks.getValue(id).copy(
-                    status = BlockStatus.Error(failure.message ?: "Offline evaluation failed"), result = null
+                    status = BlockStatus.Error(failure.message ?: "Offline evaluation failed"), result = null, transform = transform
                 )
             }
         }

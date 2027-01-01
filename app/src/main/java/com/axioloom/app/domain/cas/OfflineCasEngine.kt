@@ -114,10 +114,10 @@ class OfflineCasEngine : Closeable {
             val active = getEvaluator()
             EvalEngine.set(active.evalEngine)
             var result = active.eval(command)
-            if (intent is MathIntent.OdeSolve && result.toString().startsWith("DSolve(")) {
+            if (intent is MathIntent.OdeSolve && result.toString().contains("DSolve(")) {
                 val fallbackExpr = trySolveSecondOrderHomogeneousOde(intent, active)
                 if (fallbackExpr != null) {
-                    result = active.eval(fallbackExpr)
+                    result = active.eval(if (approximate) "N($fallbackExpr,6)" else fallbackExpr)
                 }
             }
             val writer = StringWriter()

@@ -479,6 +479,10 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
             blockIds.forEach { graph.remove(it) }
             val primaryId = blocks.first().id
             val remainingIds = blockIds.filter { it != primaryId }.toSet()
+            remainingIds.forEach {
+                coordinator.forget(it)
+                mutableRecognitionMessages.update { msgs -> msgs - it }
+            }
 
             mutableInkWorkspace.update { state ->
                 val updatedBlocks = state.blocks.filter { it.id !in remainingIds }.map { b ->
@@ -559,7 +563,7 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                         }
                         if (definedVar != null) {
                             val allBound = graph.state.value.symbolOwners.keys.map { it.name }.toSet()
-                            currentState.blocks.filter { it.id != ticket.blockId }.forEach { otherBlock ->
+                            mutableInkWorkspace.value.blocks.filter { it.id != ticket.blockId }.forEach { otherBlock ->
                                 val eqSolve = otherBlock.intent as? com.axioloom.app.domain.model.MathIntent.EquationSolve
                                 if (eqSolve != null && (eqSolve.targetVar == definedVar || eqSolve.lhs.references().any { it.name == definedVar })) {
                                     otherBlock.recognizedLatex?.let { rawLatex ->
@@ -660,8 +664,9 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
                     result.state
                 } else {
                     val addedStrokes = liveState.strokes.filterNot { s -> previousState.strokes.any { it.id == s.id } }
+                    val addedBlocks = liveState.blocks.filterNot { b -> previousState.blocks.any { it.id == b.id } }
                     val finalStrokes = result.state.strokes.filterNot { it.id in erasedStrokeIds } + addedStrokes
-                    val finalBlocks = result.state.blocks.filterNot { b -> b.strokeIds.any { it in erasedStrokeIds } }
+                    val finalBlocks = result.state.blocks.filterNot { b -> b.strokeIds.any { it in erasedStrokeIds } } + addedBlocks
                     result.state.copy(
                         strokes = finalStrokes.distinctBy { it.id },
                         blocks = finalBlocks.distinctBy { it.id },
@@ -741,7 +746,11 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
         autoSaveJob?.cancel()
         val currentId = mutableCurrentPage.value?.id
         if (currentId != null) {
-            notebookRepo.savePage(currentId, InkWorkspaceState())
+            viewModelScope.launch(Dispatchers.IO) {
+                pageMutex.withLock {
+                    notebookRepo.savePage(currentId, InkWorkspaceState())
+                }
+            }
         }
         historyManager.clear()
         updateCanUndoRedo()
@@ -805,9 +814,11 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
     fun importCustomHmerModel(modelUri: android.net.Uri, vocabUri: android.net.Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val resolver = getApplication<Application>().contentResolver
-            val mStream = resolver.openInputStream(modelUri) ?: return@launch
-            val vStream = resolver.openInputStream(vocabUri) ?: return@launch
-            externalModelManager.importCustomModel(mStream, vStream)
+            resolver.openInputStream(modelUri)?.use { mStream ->
+                resolver.openInputStream(vocabUri)?.use { vStream ->
+                    externalModelManager.importCustomModel(mStream, vStream)
+                }
+            } ?: return@launch
             val res = hmerEngine.reload()
             isHmerNeuralReady.value = res is com.axioloom.app.ml.hmer.HmerAvailability.Ready
         }
@@ -883,7 +894,8 @@ class AxioLoomViewModel(application: Application) : AndroidViewModel(application
 
             mutableInkWorkspace.value = current.copy(
                 strokes = current.strokes + stroke,
-                blocks = current.blocks + newBlock
+                blocks = current.blocks + newBlock,
+                version = current.version + 1
             )
             transpiled?.let { graph.upsert(newBlock.id, it.intent) }
             scheduleAutoSave()

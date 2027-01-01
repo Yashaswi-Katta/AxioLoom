@@ -181,20 +181,28 @@ fun OdeSimulationCard(
 
                         // Path 1 (Amber)
                         val path1 = Path()
+                        var started1 = false
                         for (i in 0 until trajectory.stepCount) {
+                            val v = series1[i]
+                            if (!v.isFinite()) { started1 = false; continue }
                             val px = (w * (trajectory.timePoints[i] - tMin) / dt).toFloat()
-                            val py = (h * (1.0 - (series1[i] - yMin) / dy)).toFloat()
-                            if (i == 0) path1.moveTo(px, py) else path1.lineTo(px, py)
+                            val py = (h * (1.0 - (v - yMin) / dy)).toFloat()
+                            if (!px.isFinite() || !py.isFinite()) { started1 = false; continue }
+                            if (!started1) { path1.moveTo(px, py); started1 = true } else path1.lineTo(px, py)
                         }
                         drawPath(path1, Color(0xFFFFB300), style = Stroke(width = 2.5f))
 
                         // Path 2 (Gold)
                         if (series2 != null) {
                             val path2 = Path()
+                            var started2 = false
                             for (i in 0 until trajectory.stepCount) {
+                                val v = series2[i]
+                                if (!v.isFinite()) { started2 = false; continue }
                                 val px = (w * (trajectory.timePoints[i] - tMin) / dt).toFloat()
-                                val py = (h * (1.0 - (series2[i] - yMin) / dy)).toFloat()
-                                if (i == 0) path2.moveTo(px, py) else path2.lineTo(px, py)
+                                val py = (h * (1.0 - (v - yMin) / dy)).toFloat()
+                                if (!px.isFinite() || !py.isFinite()) { started2 = false; continue }
+                                if (!started2) { path2.moveTo(px, py); started2 = true } else path2.lineTo(px, py)
                             }
                             drawPath(path2, Color(0xFFFFD54F), style = Stroke(width = 1.8f))
                         }
@@ -219,10 +227,15 @@ fun OdeSimulationCard(
 
                         // Trajectory path (Warm Amber)
                         val path = Path()
+                        var started = false
                         for (i in 0 until trajectory.stepCount) {
-                            val px = (w * (s1[i] - xMin) / dx).toFloat()
-                            val py = (h * (1.0 - (s2[i] - yMin) / dy)).toFloat()
-                            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            val v1 = s1[i]
+                            val v2 = s2[i]
+                            if (!v1.isFinite() || !v2.isFinite()) { started = false; continue }
+                            val px = (w * (v1 - xMin) / dx).toFloat()
+                            val py = (h * (1.0 - (v2 - yMin) / dy)).toFloat()
+                            if (!px.isFinite() || !py.isFinite()) { started = false; continue }
+                            if (!started) { path.moveTo(px, py); started = true } else path.lineTo(px, py)
                         }
                         drawPath(path, Color(0xFFFFB300), style = Stroke(width = 2f))
 

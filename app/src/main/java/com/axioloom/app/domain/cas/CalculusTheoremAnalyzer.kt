@@ -144,7 +144,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val secantSlope = (fb - fa) / (b - a)
 
         val secantSlopeValid = !secantSlope.isNaN() && !secantSlope.isInfinite()
-        val secantSlopeLatex = if (secantSlopeValid) cas.evalCommandToLatex("Together((($fb) - ($fa)) / (($b) - ($a)))") else "\\text{Undefined}"
+        val secantSlopeLatex = if (secantSlopeValid) cas.evalCommandToLatex("Together(((${fb.toSymja()}) - (${fa.toSymja()})) / ((${b.toSymja()}) - (${a.toSymja()})))") else "\\text{Undefined}"
         val derivLatex = cas.evalCommandToLatex("D($fSymjaExpr, $variable)")
 
         if (!continuous || !differentiable || !secantSlopeValid) {
@@ -170,12 +170,12 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         }
 
         // Solve f'(c) == secantSlope
-        val solveCmd = "Solve(D($fSymjaExpr, $variable) == ($secantSlope), $variable)"
+        val solveCmd = "Solve(D($fSymjaExpr, $variable) == (${secantSlope.toSymja()}), $variable)"
         val (symRoots, numRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
 
         val tangentLines = numRoots.map { c ->
             val fc = evaluateNumeric(fSymjaExpr, variable, c)
-            val tangentEquation = cas.evalCommandToLatex("Expand(($secantSlope) * ($variable - ($c)) + ($fc))")
+            val tangentEquation = cas.evalCommandToLatex("Expand((${secantSlope.toSymja()}) * ($variable - (${c.toSymja()})) + (${fc.toSymja()}))")
             TangentLine(
                 c = c,
                 fc = fc,
@@ -225,7 +225,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val gDiffNonZero = abs(gb - ga) > 1e-7 && !gb.isNaN() && !ga.isNaN()
         val ratio = if (gDiffNonZero) (fb - fa) / (gb - ga) else Double.NaN
         val ratioValid = !ratio.isNaN() && !ratio.isInfinite()
-        val ratioLatex = if (gDiffNonZero && ratioValid) cas.evalCommandToLatex("Together((($fb) - ($fa)) / (($gb) - ($ga)))") else "\\text{Undefined}"
+        val ratioLatex = if (gDiffNonZero && ratioValid) cas.evalCommandToLatex("Together(((${fb.toSymja()}) - (${fa.toSymja()})) / ((${gb.toSymja()}) - (${ga.toSymja()})))") else "\\text{Undefined}"
 
         val continuous = fCont && gCont
         val differentiable = fDiff && gDiff && gDiffNonZero && ratioValid
@@ -250,7 +250,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         }
 
         // Solve f'(c) / g'(c) == ratio => f'(c) - ratio * g'(c) == 0
-        val solveCmd = "Solve(D($fSymjaExpr, $variable) - ($ratio) * D($gSymjaExpr, $variable) == 0, $variable)"
+        val solveCmd = "Solve(D($fSymjaExpr, $variable) - (${ratio.toSymja()}) * D($gSymjaExpr, $variable) == 0, $variable)"
         val (symRoots, numRoots) = solveAndFilterRoots(solveCmd, variable, a, b)
 
         return CauchyMvtResult(
@@ -277,7 +277,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
 
     private suspend fun evaluateNumeric(expr: String, variable: String, value: Double): Double {
         return try {
-            val cmd = "N(ReplaceAll($expr, $variable -> ($value)))"
+            val cmd = "N(ReplaceAll($expr, $variable -> (${value.toSymja()})))"
             val raw = cas.evalRaw(cmd)
             val cleaned = raw.replace("*10^", "e").replace("*10**", "e").trim()
             cleaned.toDoubleOrNull() ?: run {
@@ -335,7 +335,7 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         for (symRoot in symList) {
             try {
                 val numRaw = cas.evalRaw("N($symRoot)")
-                if (!numRaw.contains("I")) {
+                if (!COMPLEX_I_REGEX.containsMatchIn(numRaw) && !numRaw.contains("Indeterminate") && !numRaw.contains("Infinity")) {
                     val cleaned = numRaw.replace("*10^", "e").replace("*10**", "e").trim()
                     val n = cleaned.toDoubleOrNull()
                     if (n != null && !n.isNaN() && n.isFinite() && n > (a + eps) && n < (b - eps)) {
@@ -365,12 +365,16 @@ class CalculusTheoremAnalyzer(private val cas: OfflineCasEngine) {
         val regex = Regex("""$variable\s*->\s*([^,\}]+)""")
         regex.findAll(raw).forEach { match ->
             val sym = match.groupValues[1].trim()
-            if (!sym.contains("I")) { // exclude complex
+            if (!COMPLEX_I_REGEX.containsMatchIn(sym) && !sym.contains("Indeterminate") && !sym.contains("Infinity")) { // exclude complex/non-finite
                 results += sym
             }
         }
         return results
     }
+
+    private fun Double.toSymja(): String = this.toString().replace("E", "*10^").replace("e", "*10^")
+
+    private val COMPLEX_I_REGEX = Regex("""\bI\b""")
 
     private fun extractRootsFromSymja(raw: String): List<Double> {
         val results = mutableListOf<Double>()

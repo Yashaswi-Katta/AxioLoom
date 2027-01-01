@@ -49,8 +49,8 @@ class LatexToSymjaTranspiler {
             .replace(IIINT_REGEX, "\\int ")
             .replace(OINT_REGEX, "\\int ")
             .replace(FOURIER_REGEX, "\\fourier ")
-            .replace(DEG_REGEX) { "((${it.groupValues[1]}) * 180 / \\pi)" }
-            .replace(RAD_REGEX) { "((${it.groupValues[1]}) * \\pi / 180)" }
+            .replace(DEG_REGEX) { "((${it.groupValues[1]}) * \\pi / 180)" }
+            .replace(RAD_REGEX) { "((${it.groupValues[1]}) * 180 / \\pi)" }
             .replace(FONT_WRAPPERS_REGEX) { it.groupValues[1] }
             .replace(MATHRM_D_REGEX, "d")
             .replace(ILAPLACE_REGEX) { "\\ilaplace " }
@@ -75,10 +75,13 @@ class LatexToSymjaTranspiler {
             tokens.removeAt(tokens.lastIndex)
         }
         expect(tokens.isNotEmpty(), "Empty mathematical expression")
-        val isEquationSystem = tokens.first().kind == Kind.BEGIN && tokens.first().text == "cases" &&
-            splitTop(tokens.subList(1, tokens.lastIndex), Kind.ROW).all { row ->
-                val halves = splitTop(row, Kind.EQUAL)
-                halves.size == 2 && halves[0].none { it.kind == Kind.AMP }
+        val isEquationSystem = tokens.size >= 2 && tokens.first().kind == Kind.BEGIN && tokens.first().text == "cases" &&
+            tokens.last().kind == Kind.END && tokens.last().text == "cases" &&
+            splitTop(tokens.subList(1, tokens.lastIndex), Kind.ROW).filter { it.isNotEmpty() }.let { rows ->
+                rows.isNotEmpty() && rows.all { row ->
+                    val halves = splitTop(row, Kind.EQUAL)
+                    halves.size == 2 && halves[0].none { it.kind == Kind.AMP }
+                }
             }
         val intent = if (isEquationSystem) {
             expect(tokens.last().kind == Kind.END && tokens.last().text == "cases", "Unclosed cases environment")
@@ -573,7 +576,6 @@ class LatexToSymjaTranspiler {
             val variable = if (args.size >= 2 && args[1] is MathExpr.Symbol) (args[1] as MathExpr.Symbol).name else "x"
             val center = if (args.size >= 3) args[2] else MathExpr.Number("0")
             val order = if (args.size >= 4 && args[3] is MathExpr.Number) (args[3] as MathExpr.Number).value.toIntOrNull() ?: 5
-                        else if (args.size == 3 && args[2] is MathExpr.Number) (args[2] as MathExpr.Number).value.toIntOrNull() ?: 5
                         else 5
             return MathExpr.TaylorSeries(body, variable, center, order)
         }
@@ -594,12 +596,14 @@ class LatexToSymjaTranspiler {
                     if (numerator.size == 1) {
                         order = 1
                     } else if (numerator.size >= 3 && numerator[1].kind == Kind.POWER) {
-                        val ordExpr = Parser(listOf(numerator[2]), boundSymbols, localScope).expression()
+                        val ordParser = Parser(numerator.subList(2, numerator.size), boundSymbols, localScope)
+                        val ordToks = if (ordParser.peek()?.kind == Kind.LB) ordParser.group() else listOf(ordParser.take())
+                        val ordExpr = Parser(ordToks, boundSymbols, localScope).expression()
                         if (ordExpr is MathExpr.Number) {
                             order = ordExpr.value.toIntOrNull() ?: 1
                         }
-                        if (numerator.size > 3) {
-                            inlineBodyTokens = numerator.subList(3, numerator.size)
+                        if (ordParser.at < numerator.size - 2) {
+                            inlineBodyTokens = numerator.subList(2 + ordParser.at, numerator.size)
                         }
                     } else if (numerator.size == 2 && numerator[1].kind == Kind.NUMBER) {
                         order = numerator[1].text.toIntOrNull() ?: 1

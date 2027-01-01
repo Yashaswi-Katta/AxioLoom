@@ -61,8 +61,9 @@ object MarkdownExporter {
 
         val sb = StringBuilder()
         // 1. YAML Frontmatter
+        val safeTitle = title.replace("\r", " ").replace("\n", " ").replace("\\", "\\\\").replace("\"", "\\\"")
         sb.appendLine("---")
-        sb.appendLine("title: \"$title\"")
+        sb.appendLine("title: \"$safeTitle\"")
         sb.appendLine("created: \"$isoDate\"")
         sb.appendLine("mode: \"${graph.mode}\"")
         sb.appendLine("tags: [axioloom, engineering-notes]")
@@ -80,10 +81,10 @@ object MarkdownExporter {
             val resStr = result?.expression?.let { com.axioloom.app.domain.model.SymjaCompiler.decode(it) } ?: "-"
             when (intent) {
                 is MathIntent.Assignment -> {
-                    definedSymbols.add(Triple(intent.variableName, intent.rhsExpression, resStr))
+                    definedSymbols.add(Triple(intent.variableName, com.axioloom.app.domain.model.SymjaCompiler.decode(intent.rhsExpression), resStr))
                 }
                 is MathIntent.FunctionDef -> {
-                    definedSymbols.add(Triple("${intent.funcName}(${intent.params.joinToString()})", intent.bodyExpression, resStr))
+                    definedSymbols.add(Triple("${intent.funcName}(${intent.params.joinToString()})", com.axioloom.app.domain.model.SymjaCompiler.decode(intent.bodyExpression), resStr))
                 }
                 else -> Unit
             }

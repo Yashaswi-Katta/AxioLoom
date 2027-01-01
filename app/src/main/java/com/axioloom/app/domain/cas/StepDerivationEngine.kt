@@ -90,19 +90,24 @@ object StepDerivationEngine {
         }
         if (funcToCheck != null) {
             try {
-                val varName = funcToCheck.first.second
+                val varName = SymjaCompiler.encode(funcToCheck.first.second)
                 val bodyExpr = funcToCheck.second
                 val bodyCompiled = SymjaCompiler.expression(bodyExpr, bindings)
-                val aBound = (bindings.values["a"] as? MathExpr.Number)?.value?.toDoubleOrNull() ?: 2.0
-                val lagrange = CalculusTheoremAnalyzer(cas).verifyLagrange(bodyCompiled.command, varName, 0.0, aBound)
+                val rawA = (bindings.values["a"] as? MathExpr.Number)?.value?.toDoubleOrNull() ?: 2.0
+                val (intervalA, intervalB) = when {
+                    rawA > 0.0 -> 0.0 to rawA
+                    rawA < 0.0 -> rawA to 0.0
+                    else -> 0.0 to 2.0
+                }
+                val lagrange = CalculusTheoremAnalyzer(cas).verifyLagrange(bodyCompiled.command, varName, intervalA, intervalB)
                 if (lagrange.isValid && lagrange.rootsC.isNotEmpty()) {
                     val rootsStr = lagrange.rootsC.joinToString(", ") { String.format(Locale.US, "%.4f", it) }
-                    steps.add(DerivationStep("Lagrange Mean Value Theorem [0, $aBound]", "f'($rootsStr) = ${lagrange.secantSlopeLatex}"))
+                    steps.add(DerivationStep("Lagrange Mean Value Theorem [$intervalA, $intervalB]", "f'($rootsStr) = ${lagrange.secantSlopeLatex}"))
                 }
-                val rolles = CalculusTheoremAnalyzer(cas).verifyRolles(bodyCompiled.command, varName, 0.0, aBound)
+                val rolles = CalculusTheoremAnalyzer(cas).verifyRolles(bodyCompiled.command, varName, intervalA, intervalB)
                 if (rolles.isValid && rolles.rootsC.isNotEmpty()) {
                     val rootsStr = rolles.rootsC.joinToString(", ") { String.format(Locale.US, "%.4f", it) }
-                    steps.add(DerivationStep("Rolle's Theorem [0, $aBound]", "f'($rootsStr) = 0"))
+                    steps.add(DerivationStep("Rolle's Theorem [$intervalA, $intervalB]", "f'($rootsStr) = 0"))
                 }
             } catch (_: Exception) {}
         }
@@ -204,8 +209,9 @@ object StepDerivationEngine {
                     val innerCompiled = SymjaCompiler.expression(expr.expr, bindings)
                     val encodedFreq = SymjaCompiler.encode(expr.freqVar)
                     val decompCmd = "Apart(${innerCompiled.command}, $encodedFreq)"
+                    val origLatex = cas.evalCommandToLatex(innerCompiled.command, innerCompiled.latexAliases)
                     val decompLatex = cas.evalCommandToLatex(decompCmd, innerCompiled.latexAliases)
-                    if (decompLatex != innerCompiled.command) {
+                    if (decompLatex != origLatex) {
                         steps.add(DerivationStep("Partial Fraction Decomposition", decompLatex))
                     }
                 } catch (_: Exception) {}
