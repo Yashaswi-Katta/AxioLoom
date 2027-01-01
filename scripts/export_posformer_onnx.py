@@ -13,6 +13,7 @@ import argparse
 import os
 import sys
 import types
+import pickle
 import yaml
 import numpy as np
 import torch
@@ -136,7 +137,25 @@ def main():
 
     ckpt_path = os.path.join(posformer_dir, "lightning_logs", "version_0", "checkpoints", "best.ckpt")
     print(f"Loading checkpoint: {ckpt_path}")
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    class _StubObj:
+        def __init__(self, *args, **kwargs): pass
+        def __setstate__(self, state): pass
+
+    class _SafeUnpickler(pickle.Unpickler):
+        def find_class(self, module, name):
+            if module.startswith(("pytorch_lightning", "torchmetrics")):
+                return _StubObj
+            return super().find_class(module, name)
+
+    _pickle_mod = types.SimpleNamespace(
+        load=lambda f, **kw: _SafeUnpickler(f).load(),
+        Unpickler=_SafeUnpickler,
+        HIGHEST_PROTOCOL=pickle.HIGHEST_PROTOCOL,
+        DEFAULT_PROTOCOL=pickle.DEFAULT_PROTOCOL,
+        PickleError=pickle.PickleError,
+        __name__="pickle",
+    )
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False, pickle_module=_pickle_mod)
     state_dict = ckpt.get("state_dict", ckpt)
 
     enc_state = extract_substate(state_dict, "model.encoder.")
