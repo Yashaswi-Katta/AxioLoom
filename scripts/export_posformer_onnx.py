@@ -112,6 +112,17 @@ def main():
 
     from Pos_Former.model.encoder import Encoder
     from Pos_Former.model.decoder import Decoder
+    from Pos_Former.model.transformer.arm import MaskBatchNorm2d
+
+    def _onnx_safe_mask_bn(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        mean = self.bn.running_mean.view(1, -1, 1, 1)
+        var = self.bn.running_var.view(1, -1, 1, 1)
+        weight = self.bn.weight.view(1, -1, 1, 1)
+        bias = self.bn.bias.view(1, -1, 1, 1)
+        out = (x - mean) / torch.sqrt(var + self.bn.eps) * weight + bias
+        return out.masked_fill(mask, 0.0)
+
+    MaskBatchNorm2d.forward = _onnx_safe_mask_bn
 
     with open(os.path.join(posformer_dir, "hparams.yaml"), "r", encoding="utf-8") as f:
         hp = yaml.safe_load(f)
