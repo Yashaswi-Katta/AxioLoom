@@ -198,6 +198,7 @@ def main():
         },
         opset_version=14,
         do_constant_folding=True,
+        dynamo=False,
     )
 
     print(f"Exporting {dec_fp32}...")
@@ -215,6 +216,7 @@ def main():
         },
         opset_version=14,
         do_constant_folding=True,
+        dynamo=False,
     )
 
     # Verify ONNX Runtime parity
