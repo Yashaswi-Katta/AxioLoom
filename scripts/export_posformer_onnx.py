@@ -41,6 +41,7 @@ def install_pl_shim():
             pass
 
     pl.LightningModule = LightningModule
+    pl.LightningDataModule = object
     sys.modules["pytorch_lightning"] = pl
 
 
