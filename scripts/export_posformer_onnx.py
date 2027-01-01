@@ -44,6 +44,11 @@ def install_pl_shim():
     pl.LightningDataModule = object
     sys.modules["pytorch_lightning"] = pl
 
+    if "torchmetrics" not in sys.modules:
+        tm = types.ModuleType("torchmetrics")
+        tm.Metric = object
+        sys.modules["torchmetrics"] = tm
+
 
 class EncoderWrapper(nn.Module):
     def __init__(self, encoder: nn.Module):
